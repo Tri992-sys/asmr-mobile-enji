@@ -106,7 +106,7 @@ pub mod asmr {
         /// Enji's local library and generate bilingual LRC from SRT files.
         fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError>;
         /// Store a phone-picked image as the ASMR page wallpaper.
-        fn set_wallpaper(&mut self, file: String) -> Result<(), CommandError>;
+        fn set_wallpaper(&mut self, file: MediaSource) -> Result<(), CommandError>;
         /// Remove the custom ASMR wallpaper.
         fn clear_wallpaper(&mut self) -> Result<(), CommandError>;
     }

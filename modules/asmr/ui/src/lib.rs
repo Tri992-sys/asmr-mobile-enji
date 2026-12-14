@@ -9,7 +9,7 @@ pub struct AsmrDraft {
     pub server: String,
     pub token: String,
     pub query: String,
-    pub wallpaper_file: String,
+    pub wallpaper_file: MediaSource,
 }
 
 #[component]

@@ -49,6 +49,13 @@ jobs:
           test -n "$rev"
           cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$rev" bern-cli
 
+      - name: Save Bern CLI cache
+        if: steps.bern-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/bern
+          key: bern-e783a34d83a6762ae1a662765a1c15752d46c950
+
       - name: Build iOS package
         run: bern package --target ios
 

@@ -528,8 +528,8 @@ impl asmr::Commands for AsmrEngine {
         Ok(())
     }
 
-    fn set_wallpaper(&mut self, file: String) -> Result<(), CommandError> {
-        let file = file.trim().to_string();
+    fn set_wallpaper(&mut self, file: MediaSource) -> Result<(), CommandError> {
+        let file = file.url.trim().to_string();
         if file.is_empty() {
             return Err(CommandError::new("missing_wallpaper", "没有选择图片"));
         }
