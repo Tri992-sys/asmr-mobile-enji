@@ -2,6 +2,7 @@
 //! a small phone-side state for search, file selection and job progress.
 
 use asmr_protocol::asmr::{self, Job, State, Track, Work};
+use asmr_protocol::asmr::Commands as _;
 use bern::CommandError;
 use enji_protocol::enji;
 use enji_kit::store;
@@ -180,7 +181,7 @@ impl AsmrEngine {
         raw.into_iter()
             .enumerate()
             .map(|(index, item)| {
-                let meta = [item.circle, item.vas, item.duration, item.release]
+                let meta = [item.circle.clone(), item.vas, item.duration, item.release]
                     .into_iter()
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
@@ -457,8 +458,8 @@ impl asmr::Commands for AsmrEngine {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .push(Answer::Progress(percent, "正在下载成品".into()));
-                        if let Some(waker) = &waker {
-                            waker.wake_by_ref();
+                        if let Some(waker) = waker.clone() {
+                            waker.wake();
                         }
                     }
                 }
@@ -472,8 +473,8 @@ impl asmr::Commands for AsmrEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(Answer::Progress(100, "正在解压并导入音乐库".into()));
-                if let Some(waker) = &waker {
-                    waker.wake_by_ref();
+                if let Some(waker) = waker.clone() {
+                    waker.wake();
                 }
 
                 let staging = root.join(format!(".import-{job_id}"));
@@ -773,7 +774,8 @@ fn parse_srt(text: &str) -> Vec<(i64, String)> {
 }
 
 fn parse_srt_time(value: &str) -> Option<i64> {
-    let parts: Vec<&str> = value.replace(',', ".").split(':').collect();
+    let normalized = value.replace(',', ".");
+    let parts: Vec<&str> = normalized.split(':').collect();
     if parts.len() != 3 {
         return None;
     }
