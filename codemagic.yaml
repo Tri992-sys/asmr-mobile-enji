@@ -1,0 +1,44 @@
+workflows:
+  ios-unsigned:
+    name: ASMR Remote - unsigned iOS IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+    scripts:
+      - name: Install Rust 1.99
+        script: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain 1.99.0 \
+                --component rustfmt --component clippy
+      - name: Add iOS and WebUI targets
+        script: |
+          source "$HOME/.cargo/env"
+          rustup target add wasm32-unknown-unknown
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Install pinned Bern CLI
+        script: |
+          source "$HOME/.cargo/env"
+          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
+          test -n "$rev"
+          cargo install --locked --force --git https://github.com/AimesSoft/Bern.git \
+            --rev "$rev" bern-cli
+      - name: Build iOS package
+        script: |
+          source "$HOME/.cargo/env"
+          bern package --target ios
+      - name: Verify unsigned IPA
+        script: |
+          ipa=$(find target/bern/dist -maxdepth 1 -name '*.ipa' -print -quit)
+          test -n "$ipa"
+          unzip -t "$ipa" >/dev/null
+          unzip -p "$ipa" 'Payload/*.app/Info.plist' > /tmp/asmr-info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' /tmp/asmr-info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' /tmp/asmr-info.plist
+          ls -lh "$ipa"
+    artifacts:
+      - target/bern/dist/*.ipa
