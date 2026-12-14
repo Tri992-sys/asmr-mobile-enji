@@ -76,15 +76,32 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                             Text(content: tr! { "zh-Hans" => "已选 {count} 个文件", "en" => "{count} files selected"; count: asmr.selected_count }, style: caption, emphasis: secondary)
                         }
                         ForEach(items: asmr.tracks, key: id) |track| {
-                            Column(gap: 4) {
-                                Button(id: asmr_track, label: track.path, variant: row, width: fill) => asmr.toggle_track(track.path)
-                                Row(gap: 8, padding_x: 10) {
-                                    if track.selected {
-                                        Label(title: tr! { "zh-Hans" => "已选择", "en" => "Selected" }, icon: "checkmark.circle.fill", display: icon, font_size: 13)
+                            Row(gap: 6, padding_x: track.indent, align: center) {
+                                if track.is_folder {
+                                    if track.expanded {
+                                        IconButton(id: asmr_folder_collapse, icon: "chevron.down", height: 34, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "折叠文件夹", "en" => "Collapse Folder" }) => asmr.toggle_folder(track.path)
                                     } else {
-                                        Label(title: tr! { "zh-Hans" => "未选择", "en" => "Not Selected" }, icon: "circle", display: icon, font_size: 13)
+                                        IconButton(id: asmr_folder_expand, icon: "chevron.right", height: 34, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "展开文件夹", "en" => "Expand Folder" }) => asmr.toggle_folder(track.path)
                                     }
-                                    Text(content: track.kind, style: caption, emphasis: secondary)
+                                } else {
+                                    Label(title: tr! { "zh-Hans" => "文件", "en" => "File" }, icon: "doc", display: icon, font_size: 14)
+                                }
+                                Column(gap: 2) {
+                                    Button(id: asmr_track, label: track.name, variant: row, width: fill, enabled: track.selectable) => asmr.toggle_track(track.path)
+                                    Row(gap: 8, padding_x: 10) {
+                                        Text(content: track.kind, style: caption, emphasis: secondary)
+                                        if track.selected {
+                                            Text(content: tr! { "zh-Hans" => "已选择", "en" => "Selected" }, style: caption, emphasis: secondary)
+                                        }
+                                    }
+                                }
+                                Spacer
+                                if track.selectable {
+                                    if track.selected {
+                                        IconButton(id: asmr_track_check_on, icon: "checkmark.circle.fill", height: 36, font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "已选择", "en" => "Selected" }) => asmr.toggle_track(track.path)
+                                    } else {
+                                        IconButton(id: asmr_track_check_off, icon: "circle", height: 36, font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "未选择", "en" => "Not Selected" }) => asmr.toggle_track(track.path)
+                                    }
                                 }
                             }
                         }

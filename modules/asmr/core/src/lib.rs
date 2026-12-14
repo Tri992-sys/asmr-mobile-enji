@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +55,23 @@ struct TrackReply {
     size: u64,
     #[serde(default)]
     kind: String,
+    #[serde(default = "default_true")]
+    selectable: bool,
+}
+
+#[derive(Deserialize)]
+struct FolderReply {
+    path: String,
+    #[serde(default)]
+    depth: u64,
+    #[serde(default)]
+    total_count: u64,
+    #[serde(default)]
+    total_size: u64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -62,6 +80,19 @@ struct DetailReply {
     title: String,
     #[serde(default)]
     tracks: Vec<TrackReply>,
+    #[serde(default)]
+    folders: Vec<FolderReply>,
+}
+
+#[derive(Clone)]
+struct CatalogNode {
+    name: String,
+    path: String,
+    size: u64,
+    kind: String,
+    is_folder: bool,
+    selectable: bool,
+    selected: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -108,7 +139,7 @@ struct HealthReply {
 enum Answer {
     Connected(String, String),
     Search(Vec<Work>, String),
-    Detail(String, String, Vec<Track>),
+    Detail(String, String, Vec<CatalogNode>),
     Jobs(Vec<Job>),
     Created,
     Progress(i64, String),
@@ -123,6 +154,9 @@ pub struct AsmrEngine {
     token: String,
     started: bool,
     quiet: bool,
+    catalog: Vec<CatalogNode>,
+    expanded: HashSet<String>,
+    detail_cache: HashMap<String, (String, Vec<CatalogNode>)>,
 }
 
 impl Default for AsmrEngine {
@@ -163,8 +197,108 @@ impl Default for AsmrEngine {
             token,
             started: false,
             quiet: true,
+            catalog: Vec::new(),
+            expanded: HashSet::new(),
+            detail_cache: HashMap::new(),
         }
     }
+}
+
+fn parent_path(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(parent, _)| parent).filter(|parent| !parent.is_empty())
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn catalog_from_reply(reply: DetailReply) -> Vec<CatalogNode> {
+    let mut catalog = reply
+        .folders
+        .into_iter()
+        .map(|folder| CatalogNode {
+            name: base_name(&folder.path).to_string(),
+            path: folder.path,
+            size: folder.total_size,
+            kind: "folder".into(),
+            is_folder: true,
+            selectable: folder.total_count > 0,
+            selected: false,
+        })
+        .collect::<Vec<_>>();
+    catalog.extend(reply.tracks.into_iter().map(|track| CatalogNode {
+        name: base_name(&track.path).to_string(),
+        path: track.path,
+        size: track.size,
+        kind: track.kind,
+        is_folder: false,
+        selectable: track.selectable,
+        selected: false,
+    }));
+    catalog
+}
+
+fn append_visible(
+    catalog: &[CatalogNode],
+    expanded: &HashSet<String>,
+    parent: Option<&str>,
+    depth: i64,
+    visible: &mut Vec<Track>,
+) {
+    let mut children = catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| {
+            let owner = parent_path(&node.path).filter(|candidate| {
+                catalog
+                    .iter()
+                    .any(|folder| folder.is_folder && folder.path == *candidate)
+            });
+            owner == parent
+        })
+        .collect::<Vec<_>>();
+    children.sort_by(|(_, left), (_, right)| {
+        right
+            .is_folder
+            .cmp(&left.is_folder)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    for (index, node) in children {
+        let mut row = Track {
+            id: index as i64,
+            name: node.name.clone(),
+            path: node.path.clone(),
+            size: node.size.min(i64::MAX as u64) as i64,
+            kind: node.kind.clone(),
+            depth,
+            indent: depth * 14,
+            is_folder: node.is_folder,
+            expanded: node.is_folder && expanded.contains(&node.path),
+            selectable: node.selectable,
+            selected: node.selected,
+        };
+        if node.is_folder {
+            let prefix = format!("{}/", node.path);
+            let descendants = catalog
+                .iter()
+                .filter(|item| !item.is_folder && item.selectable && item.path.starts_with(&prefix))
+                .collect::<Vec<_>>();
+            row.selectable = !descendants.is_empty();
+            row.selected = !descendants.is_empty() && descendants.iter().all(|item| item.selected);
+        }
+        let recurse = row.is_folder && row.expanded;
+        let child_parent = node.path.clone();
+        visible.push(row);
+        if recurse {
+            append_visible(catalog, expanded, Some(&child_parent), depth + 1, visible);
+        }
+    }
+}
+
+fn visible_tracks(catalog: &[CatalogNode], expanded: &HashSet<String>) -> Vec<Track> {
+    let mut visible = Vec::new();
+    append_visible(catalog, expanded, None, 0, &mut visible);
+    visible
 }
 
 impl AsmrEngine {
@@ -244,14 +378,34 @@ impl AsmrEngine {
     }
 
     fn recalc_selection(&mut self) {
-        self.state.selected_count = self.state.tracks.iter().filter(|t| t.selected).count() as i64;
-        self.state.selected_bytes = self
-            .state
-            .tracks
+        self.state.selected_count = self
+            .catalog
             .iter()
-            .filter(|t| t.selected)
-            .map(|t| t.size)
+            .filter(|item| !item.is_folder && item.selectable && item.selected)
+            .count() as i64;
+        self.state.selected_bytes = self
+            .catalog
+            .iter()
+            .filter(|item| !item.is_folder && item.selectable && item.selected)
+            .map(|item| item.size.min(i64::MAX as u64) as i64)
             .sum();
+        self.state.tracks = visible_tracks(&self.catalog, &self.expanded);
+    }
+
+    fn apply_detail(&mut self, work_id: String, title: String, catalog: Vec<CatalogNode>) {
+        self.catalog = catalog;
+        self.expanded.clear();
+        self.recalc_selection();
+        self.state.detail_work_id = work_id;
+        self.state.detail_title = title;
+        self.state.detail_open = true;
+        self.state.busy = false;
+        self.state.error.clear();
+        self.state.message = if self.catalog.is_empty() {
+            "这个作品没有可显示的文件".into()
+        } else {
+            "请选择要下载的文件夹或文件".into()
+        };
     }
 
     fn sync_local(&mut self) -> bool {
@@ -388,24 +542,26 @@ impl asmr::Commands for AsmrEngine {
         if work_id.is_empty() {
             return Err(CommandError::new("missing_work", "作品编号为空"));
         }
+        if let Some((title, catalog)) = self.detail_cache.get(&work_id).cloned() {
+            self.apply_detail(work_id, title, catalog);
+            return Ok(());
+        }
         self.state.busy = true;
-        self.state.detail_open = false;
+        self.state.error.clear();
+        self.catalog.clear();
+        self.expanded.clear();
+        self.state.tracks.clear();
+        self.state.selected_count = 0;
+        self.state.selected_bytes = 0;
+        self.state.detail_open = true;
         self.state.detail_work_id = work_id.clone();
-        self.state.message = "正在读取文件夹".into();
+        self.state.detail_title = work_id.clone();
+        self.state.message = "正在读取文件夹，请稍候".into();
         let request = self.request(reqwest::Method::POST, "/api/detail", Some(json!({"work_id": work_id.clone()})));
         self.spawn(async move {
             match request.send().await {
                 Ok(response) if response.status().is_success() => match response.json::<DetailReply>().await {
-                    Ok(reply) => {
-                        let tracks = reply.tracks.into_iter().enumerate().map(|(index, track)| Track {
-                            id: index as i64,
-                            path: track.path,
-                            size: track.size.min(i64::MAX as u64) as i64,
-                            kind: track.kind,
-                            selected: false,
-                        }).collect();
-                        Answer::Detail(work_id, reply.title, tracks)
-                    }
+                    Ok(reply) => Answer::Detail(work_id, reply.title.clone(), catalog_from_reply(reply)),
                     Err(error) => Answer::Failed(error.to_string()),
                 },
                 Ok(response) => Answer::Failed(format!("读取文件夹失败：HTTP {}", response.status())),
@@ -417,22 +573,64 @@ impl asmr::Commands for AsmrEngine {
 
     fn close_work(&mut self) -> Result<(), CommandError> {
         self.state.detail_open = false;
+        self.state.busy = false;
+        self.catalog.clear();
+        self.expanded.clear();
         self.state.tracks.clear();
         self.recalc_selection();
         Ok(())
     }
 
     fn toggle_track(&mut self, path: String) -> Result<(), CommandError> {
-        if let Some(track) = self.state.tracks.iter_mut().find(|track| track.path == path) {
-            track.selected = !track.selected;
+        let Some(index) = self.catalog.iter().position(|item| item.path == path) else {
+            return Ok(());
+        };
+        if self.catalog[index].is_folder {
+            let prefix = format!("{path}/");
+            let descendants = self
+                .catalog
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    !item.is_folder && item.selectable && item.path.starts_with(&prefix)
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            if descendants.is_empty() {
+                return Ok(());
+            }
+            let selected = !descendants.iter().all(|index| self.catalog[*index].selected);
+            for index in descendants {
+                self.catalog[index].selected = selected;
+            }
+            self.recalc_selection();
+        } else if self.catalog[index].selectable {
+            self.catalog[index].selected = !self.catalog[index].selected;
             self.recalc_selection();
         }
         Ok(())
     }
 
+    fn toggle_folder(&mut self, path: String) -> Result<(), CommandError> {
+        let is_folder = self
+            .catalog
+            .iter()
+            .any(|item| item.is_folder && item.path == path);
+        if !is_folder {
+            return Ok(());
+        }
+        if !self.expanded.remove(&path) {
+            self.expanded.insert(path);
+        }
+        self.recalc_selection();
+        Ok(())
+    }
+
     fn select_all(&mut self, selected: bool) -> Result<(), CommandError> {
-        for track in &mut self.state.tracks {
-            track.selected = selected;
+        for item in &mut self.catalog {
+            if !item.is_folder && item.selectable {
+                item.selected = selected;
+            }
         }
         self.recalc_selection();
         Ok(())
@@ -441,7 +639,11 @@ impl asmr::Commands for AsmrEngine {
     fn create_job(&mut self, work_id: String, selected_only: bool) -> Result<(), CommandError> {
         let work_id = if work_id.is_empty() { self.state.detail_work_id.clone() } else { work_id };
         let files = if selected_only {
-            self.state.tracks.iter().filter(|t| t.selected).map(|t| t.path.clone()).collect::<Vec<_>>()
+            self.catalog
+                .iter()
+                .filter(|item| !item.is_folder && item.selectable && item.selected)
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
@@ -655,14 +857,15 @@ impl asmr::Engine for AsmrEngine {
                     self.state.message = format!("找到 {} 个作品", self.state.works.len());
                     self.load_jobs();
                 }
-                Answer::Detail(work_id, title, tracks) => {
-                    self.state.busy = false;
-                    self.state.detail_work_id = work_id;
-                    self.state.detail_title = title;
-                    self.state.tracks = tracks;
-                    self.state.detail_open = true;
-                    self.recalc_selection();
-                    self.state.message = "请选择要下载的文件夹或文件".into();
+                Answer::Detail(work_id, title, catalog) => {
+                    if self.detail_cache.len() >= 12 {
+                        self.detail_cache.clear();
+                    }
+                    self.detail_cache
+                        .insert(work_id.clone(), (title.clone(), catalog.clone()));
+                    if self.state.detail_open && self.state.detail_work_id == work_id {
+                        self.apply_detail(work_id, title, catalog);
+                    }
                 }
                 Answer::Jobs(jobs) => {
                     self.state.busy = false;

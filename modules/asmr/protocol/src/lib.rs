@@ -26,10 +26,17 @@ pub mod asmr {
     pub struct Track {
         pub id: i64,
         #[content]
+        pub name: String,
+        #[content]
         pub path: String,
         pub size: i64,
         #[content]
         pub kind: String,
+        pub depth: i64,
+        pub indent: i64,
+        pub is_folder: bool,
+        pub expanded: bool,
+        pub selectable: bool,
         pub selected: bool,
     }
 
@@ -117,6 +124,8 @@ pub mod asmr {
         fn close_work(&mut self) -> Result<(), CommandError>;
         /// Toggle one audio file.
         fn toggle_track(&mut self, path: String) -> Result<(), CommandError>;
+        /// Expand or collapse a folder in the work tree.
+        fn toggle_folder(&mut self, path: String) -> Result<(), CommandError>;
         /// Select or clear every audio file in the open work.
         fn select_all(&mut self, selected: bool) -> Result<(), CommandError>;
         /// Start download, translation and packaging on the PC.
