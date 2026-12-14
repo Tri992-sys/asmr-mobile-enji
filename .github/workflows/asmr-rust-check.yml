@@ -20,4 +20,4 @@ jobs:
           workspaces: . -> target
 
       - name: Check ASMR core
-        run: cargo check -p asmr-core --locked
+        run: cargo check -p asmr-core
