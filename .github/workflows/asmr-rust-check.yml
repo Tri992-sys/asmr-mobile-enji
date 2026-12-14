@@ -1,0 +1,23 @@
+name: Check ASMR Rust core
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: asmr-rust-check
+          workspaces: . -> target
+
+      - name: Check ASMR core
+        run: cargo check -p asmr-core --locked
