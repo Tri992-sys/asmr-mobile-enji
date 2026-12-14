@@ -1,0 +1,32 @@
+# ASMR remote: search asmr.one through the PC task service, submit jobs,
+# select audio files, track processing and import finished media.
+
+[module]
+id = "asmr"
+name = { "zh-Hans" = "ASMR 远程", "en" = "ASMR Remote" }
+depends = ["enji"]
+
+[module.protocol]
+package = "asmr-protocol"
+source = "protocol/src/lib.rs"
+
+[module.engine]
+package = "asmr-core"
+type = "asmr_core::AsmrEngine"
+path = "core"
+
+[module.ui]
+package = "asmr-ui"
+sources = "ui/src"
+
+[languages]
+supported = ["zh-Hans", "en"]
+default = "zh-Hans"
+
+[[pages]]
+slot = "main"
+id = "asmr"
+label = { "zh-Hans" = "ASMR", "en" = "ASMR" }
+icon = "waveform"
+component = "asmr_page"
+start = true

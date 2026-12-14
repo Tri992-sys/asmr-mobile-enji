@@ -1,0 +1,131 @@
+//! ASMR Remote mobile page: connect to the PC, search asmr.one, choose
+//! audio files and monitor the persistent PC translation queue.
+
+use asmr_protocol::asmr;
+use bern::prelude::*;
+
+#[bern::session]
+pub struct AsmrDraft {
+    pub server: String,
+    pub token: String,
+    pub query: String,
+}
+
+#[component]
+pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
+    ui! {
+        ScrollView(restore_key: "asmr:home") {
+            Column(gap: 18, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
+                Text(content: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }, style: large_title)
+
+                if !asmr.connected {
+                    Column(gap: 10, padding_y: 8) {
+                        Text(content: tr! { "zh-Hans" => "连接电脑", "en" => "Connect to PC" }, style: title3, bold: true)
+                        TextInput(id: asmr_server, label: tr! { "zh-Hans" => "电脑地址", "en" => "PC address" }, label_hidden: true, value: draft.server, prompt: tr! { "zh-Hans" => "http://电脑Tailscale地址:17653", "en" => "http://tailscale-ip:17653" })
+                        TextInput(id: asmr_token, label: tr! { "zh-Hans" => "访问令牌", "en" => "Token" }, label_hidden: true, value: draft.token, prompt: tr! { "zh-Hans" => "访问令牌", "en" => "Access token" })
+                        Button(id: asmr_connect, label: tr! { "zh-Hans" => "测试并保存", "en" => "Connect and Save" }, icon: "network", prominence: prominent, width: fill) => asmr.connect(draft.server, draft.token)
+                    }
+                } else {
+                    Column(gap: 10) {
+                        Text(content: tr! { "zh-Hans" => "已连接：{server}", "en" => "Connected: {server}"; server: asmr.server }, style: caption, emphasis: secondary)
+                        Search(id: asmr_search, value: draft.query, prompt: tr! { "zh-Hans" => "标题、标签、声优或 RJ 号", "en" => "Title, tag, voice actor or RJ" }) => asmr.search(draft.query)
+                        Row(gap: 10) {
+                            Button(id: asmr_refresh, label: tr! { "zh-Hans" => "刷新任务", "en" => "Refresh Jobs" }, icon: "arrow.clockwise", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.refresh()
+                            Button(id: asmr_reconnect, label: tr! { "zh-Hans" => "重新连接", "en" => "Reconnect" }, icon: "link", prominence: plain, enabled: !asmr.busy) => asmr.connect(draft.server, draft.token)
+                        }
+                    }
+                }
+
+                if asmr.message != "" {
+                    Text(content: asmr.message, style: callout, emphasis: secondary)
+                }
+                if asmr.error != "" {
+                    Text(content: asmr.error, style: callout, emphasis: secondary)
+                }
+
+                if asmr.detail_open {
+                    Column(gap: 12) {
+                        Row(gap: 10, align: center) {
+                            IconButton(id: asmr_detail_back, icon: "chevron.left", prominence: plain, label: tr! { "zh-Hans" => "返回", "en" => "Back" }) => asmr.close_work()
+                            Column(gap: 2) {
+                                Text(content: asmr.detail_work_id, style: caption, emphasis: secondary)
+                                Text(content: asmr.detail_title, style: headline, bold: true)
+                            }
+                            Spacer
+                        }
+                        Row(gap: 8) {
+                            Button(id: asmr_select_all, label: tr! { "zh-Hans" => "全选", "en" => "Select All" }, prominence: plain) => asmr.select_all(true)
+                            Button(id: asmr_select_none, label: tr! { "zh-Hans" => "清空", "en" => "Clear" }, prominence: plain) => asmr.select_all(false)
+                            Spacer
+                            Text(content: tr! { "zh-Hans" => "已选 {count} 个文件", "en" => "{count} files selected"; count: asmr.selected_count }, style: caption, emphasis: secondary)
+                        }
+                        ForEach(items: asmr.tracks, key: id) |track| {
+                            Column(gap: 4) {
+                                Button(id: asmr_track, label: track.path, variant: row, width: fill) => asmr.toggle_track(track.path)
+                                Row(gap: 8, padding_x: 10) {
+                                    if track.selected {
+                                        Label(title: tr! { "zh-Hans" => "已选择", "en" => "Selected" }, icon: "checkmark.circle.fill", display: icon, font_size: 13)
+                                    } else {
+                                        Label(title: tr! { "zh-Hans" => "未选择", "en" => "Not Selected" }, icon: "circle", display: icon, font_size: 13)
+                                    }
+                                    Text(content: track.kind, style: caption, emphasis: secondary)
+                                }
+                            }
+                        }
+                        Button(id: asmr_create_selected, label: tr! { "zh-Hans" => "下载并翻译所选文件", "en" => "Download and Translate Selected" }, icon: "arrow.down.to.line", prominence: prominent, width: fill, enabled: !asmr.busy && asmr.selected_count > 0) => asmr.create_job(asmr.detail_work_id, true)
+                    }
+                } else if asmr.connected {
+                    Column(gap: 10) {
+                        Text(content: tr! { "zh-Hans" => "搜索结果", "en" => "Search Results" }, style: title3, bold: true)
+                        ForEach(items: asmr.works, key: id) |work| {
+                            Column(gap: 5, padding_x: 12, padding_y: 10) {
+                                Row(gap: 8, align: center) {
+                                    Text(content: work.work_id, style: caption, emphasis: secondary)
+                                    if work.nsfw {
+                                        Text(content: "18+", style: caption, emphasis: secondary)
+                                    }
+                                    Spacer
+                                }
+                                Text(content: work.title, style: headline, bold: true, lines: 2)
+                                if work.meta != "" {
+                                    Text(content: work.meta, style: caption, emphasis: secondary, lines: 2)
+                                }
+                                if work.tags != "" {
+                                    Text(content: work.tags, style: caption, emphasis: secondary, lines: 2)
+                                }
+                                Row(gap: 8, padding_y: 4) {
+                                    Button(id: asmr_choose_files, label: tr! { "zh-Hans" => "选择文件", "en" => "Choose Files" }, icon: "folder", prominence: plain, enabled: !asmr.busy) => asmr.open_work(work.work_id)
+                                    Spacer
+                                    Button(id: asmr_download_all, label: tr! { "zh-Hans" => "全部下载并翻译", "en" => "Download All" }, icon: "arrow.down.to.line", prominence: prominent, enabled: !asmr.busy) => asmr.create_job(work.work_id, false)
+                                }
+                            }
+                        }
+                    }
+
+                    Column(gap: 10, padding_y: 8) {
+                        Text(content: tr! { "zh-Hans" => "任务", "en" => "Jobs" }, style: title3, bold: true)
+                        ForEach(items: asmr.jobs, key: id) |job| {
+                            Column(gap: 5, padding_x: 12, padding_y: 10) {
+                                Row(gap: 8, align: center) {
+                                    Text(content: job.title, style: headline, bold: true, lines: 1)
+                                    Spacer
+                                    Text(content: job.status, style: caption, emphasis: secondary)
+                                }
+                                Text(content: tr! { "zh-Hans" => "进度 {progress}%", "en" => "Progress {progress}%"; progress: job.progress }, style: caption, emphasis: secondary)
+                                if job.message != "" {
+                                    Text(content: job.message, style: caption, emphasis: secondary, lines: 2)
+                                }
+                                if job.artifact != "" {
+                                    Text(content: tr! { "zh-Hans" => "成品：{name}", "en" => "Artifact: {name}"; name: job.artifact }, style: caption, emphasis: secondary)
+                                }
+                                if job.error != "" {
+                                    Text(content: job.error, style: caption, emphasis: secondary, lines: 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

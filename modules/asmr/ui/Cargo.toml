@@ -1,0 +1,12 @@
+[package]
+name = "asmr-ui"
+description = "ASMR Remote: mobile interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+asmr-protocol = { path = "../protocol" }
+bern.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "asmr-protocol"
+description = "ASMR Remote: phone-side state and commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bern.workspace = true

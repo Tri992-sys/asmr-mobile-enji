@@ -19,6 +19,9 @@ members = [
     "modules/search/protocol",
     "modules/search/core",
     "modules/search/ui",
+    "modules/asmr/protocol",
+    "modules/asmr/core",
+    "modules/asmr/ui",
 ]
 
 [workspace.package]

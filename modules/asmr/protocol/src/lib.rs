@@ -1,0 +1,105 @@
+//! Protocol of ASMR Remote: the PC connection, asmr.one search results,
+//! selectable audio files and persistent translation jobs.
+
+#[bern::protocol(namespace = "asmr", version = 1)]
+pub mod asmr {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Work {
+        pub id: i64,
+        #[content]
+        pub work_id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub circle: String,
+        #[content]
+        pub meta: String,
+        #[content]
+        pub cover: String,
+        #[content]
+        pub tags: String,
+        pub nsfw: bool,
+    }
+
+    #[value]
+    pub struct Track {
+        pub id: i64,
+        #[content]
+        pub path: String,
+        pub size: i64,
+        #[content]
+        pub kind: String,
+        pub selected: bool,
+    }
+
+    #[value]
+    pub struct Job {
+        pub id: i64,
+        #[content]
+        pub job_id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub status: String,
+        pub progress: i64,
+        #[content]
+        pub message: String,
+        #[content]
+        pub artifact: String,
+        #[content]
+        pub error: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub connected: bool,
+        pub busy: bool,
+        #[content]
+        pub server: String,
+        #[content]
+        pub message: String,
+        #[content]
+        pub error: String,
+        #[content]
+        pub searched: String,
+        pub detail_open: bool,
+        #[content]
+        pub detail_work_id: String,
+        #[content]
+        pub detail_title: String,
+        pub selected_count: i64,
+        pub selected_bytes: i64,
+        #[keyed(id)]
+        pub works: Vec<Work>,
+        #[keyed(id)]
+        pub tracks: Vec<Track>,
+        #[keyed(id)]
+        pub jobs: Vec<Job>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        /// Test and save the connection to the PC task service.
+        fn connect(&mut self, server: String, token: String) -> Result<(), CommandError>;
+        /// Search asmr.one through the PC service.
+        fn search(&mut self, text: String) -> Result<(), CommandError>;
+        /// Reload persistent jobs from the PC.
+        fn refresh(&mut self) -> Result<(), CommandError>;
+        /// Load the folders and audio files of a work.
+        fn open_work(&mut self, work_id: String) -> Result<(), CommandError>;
+        /// Close the audio-file picker.
+        fn close_work(&mut self) -> Result<(), CommandError>;
+        /// Toggle one audio file.
+        fn toggle_track(&mut self, path: String) -> Result<(), CommandError>;
+        /// Select or clear every audio file in the open work.
+        fn select_all(&mut self, selected: bool) -> Result<(), CommandError>;
+        /// Start download, translation and packaging on the PC.
+        fn create_job(
+            &mut self,
+            work_id: String,
+            selected_only: bool,
+        ) -> Result<(), CommandError>;
+    }
+}
