@@ -63,6 +63,15 @@ root = "app"
 path = "modules/enji"
 
 [[modules]]
+path = "modules/recommend"
+
+[[modules]]
+path = "modules/charts"
+
+[[modules]]
+path = "modules/search"
+
+[[modules]]
 path = "modules/asmr"
 
 # The switches of the optional modules join the settings' features.

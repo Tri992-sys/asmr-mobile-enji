@@ -32,7 +32,6 @@ label = { "zh-Hans" = "推荐", "en" = "For You" }
 icon = "sparkles"
 component = "recommend_page"
 when = "available"
-start = true
 
 # The empty history leads here.
 [contributes]
