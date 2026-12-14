@@ -142,6 +142,24 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                             }
                         }
                     }
+
+                    Column(gap: 10, padding_y: 8) {
+                        Text(content: tr! { "zh-Hans" => "已导入音声", "en" => "Imported Audio" }, style: title3, bold: true)
+                        ForEach(items: asmr.local, key: id) |audio| {
+                            Row(gap: 10, align: center, padding_x: 10, padding_y: 6) {
+                                Image(source: audio.cover, width: 52, height: 52, fit: cover, corner: 8, label: audio.name)
+                                Column(gap: 2) {
+                                    Text(content: audio.name, style: headline, bold: true, lines: 2)
+                                    if audio.artists != "" {
+                                        Text(content: audio.artists, style: caption, emphasis: secondary, lines: 1)
+                                    }
+                                    Text(content: audio.duration, style: caption, emphasis: secondary, lines: 1)
+                                }
+                                Spacer
+                                IconButton(id: asmr_play_local, icon: "play.fill", prominence: prominent, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => asmr.play_local(audio.file)
+                            }
+                        }
+                    }
                 }
             }
         }

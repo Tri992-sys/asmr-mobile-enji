@@ -1,7 +1,7 @@
 //! ASMR Remote engine: talks to the authenticated PC task service and keeps
 //! a small phone-side state for search, file selection and job progress.
 
-use asmr_protocol::asmr::{self, Job, State, Track, Work};
+use asmr_protocol::asmr::{self, Job, LocalAudio, State, Track, Work};
 use asmr_protocol::asmr::Commands as _;
 use bern::CommandError;
 use bern::media::MediaSource;
@@ -148,6 +148,7 @@ impl Default for AsmrEngine {
                 works: Vec::new(),
                 tracks: Vec::new(),
                 jobs: Vec::new(),
+                local: Vec::new(),
             },
             inbox: Arc::default(),
             server,
@@ -239,6 +240,35 @@ impl AsmrEngine {
             .filter(|t| t.selected)
             .map(|t| t.size)
             .sum();
+    }
+
+    fn sync_local(&mut self) -> bool {
+        let Some(core) = enji::current_state() else {
+            return false;
+        };
+        let mut local = Vec::new();
+        for (index, song) in core.local.iter().enumerate() {
+            let imported = song.file.contains("/Documents/ASMR/")
+                || song.file.contains("ASMRImports");
+            if !imported {
+                continue;
+            }
+            local.push(LocalAudio {
+                id: index as i64,
+                name: song.name.clone(),
+                artists: song.artists.clone(),
+                duration: song.duration.clone(),
+                file: song.file.clone(),
+                cover: song.cover.clone(),
+            });
+        }
+        let changed = local.len() != self.state.local.len()
+            || local
+                .iter()
+                .zip(self.state.local.iter())
+                .any(|(left, right)| left.file != right.file || left.name != right.name);
+        self.state.local = local;
+        changed
     }
 
     fn load_jobs(&self) {
@@ -547,6 +577,22 @@ impl asmr::Commands for AsmrEngine {
         self.state.message = "已恢复默认背景".into();
         Ok(())
     }
+
+    fn play_local(&mut self, file: String) -> Result<(), CommandError> {
+        let Some(core) = enji::current_state() else {
+            return Err(CommandError::new("local_unavailable", "本地音乐库尚未就绪"));
+        };
+        let Some((index, _)) = core
+            .local
+            .iter()
+            .enumerate()
+            .find(|(_, song)| song.file == file)
+        else {
+            return Err(CommandError::new("track_missing", "找不到这个本地音轨"));
+        };
+        let _ = enji::calls::play(enji::Source::Local, index as i64);
+        Ok(())
+    }
 }
 
 impl asmr::Engine for AsmrEngine {
@@ -623,6 +669,9 @@ impl asmr::Engine for AsmrEngine {
                     self.state.message = String::new();
                 }
             }
+        }
+        if self.sync_local() {
+            self.quiet = false;
         }
     }
 

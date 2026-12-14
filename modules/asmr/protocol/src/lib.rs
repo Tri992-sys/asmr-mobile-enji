@@ -51,6 +51,20 @@ pub mod asmr {
         pub error: String,
     }
 
+    #[value]
+    pub struct LocalAudio {
+        pub id: i64,
+        #[content]
+        pub name: String,
+        #[content]
+        pub artists: String,
+        #[content]
+        pub duration: String,
+        #[content]
+        pub file: String,
+        pub cover: MediaSource,
+    }
+
     #[state]
     pub struct State {
         pub connected: bool,
@@ -78,6 +92,8 @@ pub mod asmr {
         pub tracks: Vec<Track>,
         #[keyed(id)]
         pub jobs: Vec<Job>,
+        #[keyed(id)]
+        pub local: Vec<LocalAudio>,
     }
 
     #[commands]
@@ -109,5 +125,7 @@ pub mod asmr {
         fn set_wallpaper(&mut self, file: MediaSource) -> Result<(), CommandError>;
         /// Remove the custom ASMR wallpaper.
         fn clear_wallpaper(&mut self) -> Result<(), CommandError>;
+        /// Play an imported ASMR audio through Enji's local player.
+        fn play_local(&mut self, file: String) -> Result<(), CommandError>;
     }
 }
