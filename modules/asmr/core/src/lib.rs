@@ -83,6 +83,14 @@ struct JobReply {
     #[serde(default)]
     artifact: Option<ArtifactReply>,
     #[serde(default)]
+    baidu_status: String,
+    #[serde(default)]
+    baidu_progress: f64,
+    #[serde(default)]
+    baidu_path: String,
+    #[serde(default)]
+    baidu_url: String,
+    #[serde(default)]
     error: Option<String>,
 }
 
@@ -226,6 +234,10 @@ impl AsmrEngine {
                 progress: item.progress.round().clamp(0.0, 100.0) as i64,
                 message: item.message,
                 artifact: item.artifact.map(|a| a.name).unwrap_or_default(),
+                baidu_status: item.baidu_status,
+                baidu_progress: item.baidu_progress.round().clamp(0.0, 100.0) as i64,
+                baidu_path: item.baidu_path,
+                baidu_url: item.baidu_url,
                 error: item.error.unwrap_or_default(),
             })
             .collect()
@@ -592,6 +604,14 @@ impl asmr::Commands for AsmrEngine {
         };
         let _ = enji::calls::play(enji::Source::Local, index as i64);
         Ok(())
+    }
+
+    fn open_url(&mut self, url: String) -> Result<(), CommandError> {
+        if !url.starts_with("https://pan.baidu.com/") {
+            return Err(CommandError::new("invalid_url", "只允许打开百度网盘地址"));
+        }
+        bern::platform::open_https(&url)
+            .map_err(|error| CommandError::new("open_failed", error.message))
     }
 }
 

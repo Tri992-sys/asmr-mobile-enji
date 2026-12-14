@@ -48,6 +48,13 @@ pub mod asmr {
         #[content]
         pub artifact: String,
         #[content]
+        pub baidu_status: String,
+        pub baidu_progress: i64,
+        #[content]
+        pub baidu_path: String,
+        #[content]
+        pub baidu_url: String,
+        #[content]
         pub error: String,
     }
 
@@ -127,5 +134,7 @@ pub mod asmr {
         fn clear_wallpaper(&mut self) -> Result<(), CommandError>;
         /// Play an imported ASMR audio through Enji's local player.
         fn play_local(&mut self, file: String) -> Result<(), CommandError>;
+        /// Open a Baidu Netdisk URL in the system browser/app.
+        fn open_url(&mut self, url: String) -> Result<(), CommandError>;
     }
 }
