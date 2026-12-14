@@ -101,5 +101,8 @@ pub mod asmr {
             work_id: String,
             selected_only: bool,
         ) -> Result<(), CommandError>;
+        /// Download the finished ZIP to the phone, import its audio into
+        /// Enji's local library and generate bilingual LRC from SRT files.
+        fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError>;
     }
 }

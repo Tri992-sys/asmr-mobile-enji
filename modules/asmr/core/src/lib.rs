@@ -3,9 +3,14 @@
 
 use asmr_protocol::asmr::{self, Job, State, Track, Work};
 use bern::CommandError;
+use enji_protocol::enji;
 use enji_kit::store;
+use futures_util::StreamExt;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -96,6 +101,8 @@ enum Answer {
     Detail(String, String, Vec<Track>),
     Jobs(Vec<Job>),
     Created,
+    Progress(i64, String),
+    Imported(usize, String),
     Failed(String),
 }
 
@@ -400,6 +407,110 @@ impl asmr::Commands for AsmrEngine {
         });
         Ok(())
     }
+
+    fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError> {
+        let job_id = job_id.trim().to_string();
+        if job_id.is_empty() {
+            return Err(CommandError::new("missing_job", "任务编号为空"));
+        }
+        if self.server.is_empty() || self.token.is_empty() {
+            return Err(CommandError::new("missing_connection", "请先连接电脑"));
+        }
+        self.state.busy = true;
+        self.state.error.clear();
+        self.state.message = "正在下载成品".into();
+        let request = self.request(
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{job_id}"),
+            None,
+        );
+        let inbox = self.inbox.clone();
+        let waker = bern::wake::waker();
+        enji_kit::runtime().spawn(async move {
+            let answer = async {
+                let response = request.send().await.map_err(|e| e.to_string())?;
+                if !response.status().is_success() {
+                    return Err(format!("下载成品失败：HTTP {}", response.status()));
+                }
+                let total = response.content_length().unwrap_or(0);
+                let root = asmr_import_root();
+                let downloads = root.join(".downloads");
+                fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
+                let part = downloads.join(format!("{job_id}.zip.part"));
+                let zip_path = downloads.join(format!("{job_id}.zip"));
+                let mut file = fs::File::create(&part).map_err(|e| e.to_string())?;
+                let mut stream = response.bytes_stream();
+                let mut done = 0u64;
+                let mut last_report = 0u64;
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.map_err(|e| e.to_string())?;
+                    file.write_all(&chunk).map_err(|e| e.to_string())?;
+                    done += chunk.len() as u64;
+                    if done - last_report >= 512 * 1024 || (total > 0 && done >= total) {
+                        last_report = done;
+                        let percent = if total > 0 {
+                            ((done as f64 / total as f64) * 100.0).round() as i64
+                        } else {
+                            0
+                        };
+                        inbox
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(Answer::Progress(percent, "正在下载成品".into()));
+                        if let Some(waker) = &waker {
+                            waker.wake_by_ref();
+                        }
+                    }
+                }
+                drop(file);
+                if zip_path.exists() {
+                    let _ = fs::remove_file(&zip_path);
+                }
+                fs::rename(&part, &zip_path).map_err(|e| e.to_string())?;
+
+                inbox
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Answer::Progress(100, "正在解压并导入音乐库".into()));
+                if let Some(waker) = &waker {
+                    waker.wake_by_ref();
+                }
+
+                let staging = root.join(format!(".import-{job_id}"));
+                let final_dir = root.join(&job_id);
+                if staging.exists() {
+                    let _ = fs::remove_dir_all(&staging);
+                }
+                fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+                extract_zip(&zip_path, &staging)?;
+                let lyric_count = write_bilingual_lyrics(&staging);
+                if final_dir.exists() {
+                    fs::remove_dir_all(&final_dir).map_err(|e| e.to_string())?;
+                }
+                fs::rename(&staging, &final_dir).map_err(|e| e.to_string())?;
+                let _ = fs::remove_file(&zip_path);
+                let _ = fs::remove_dir_all(&downloads);
+                let audio_count = count_audio_files(&final_dir);
+                enji::calls::rescan();
+                Ok::<(usize, String), String>((
+                    audio_count,
+                    format!(
+                        "已导入 {audio_count} 个音频、{lyric_count} 份双语歌词到本地音乐库"
+                    ),
+                ))
+            }
+            .await;
+            let answer = match answer {
+                Ok((count, message)) => Answer::Imported(count, message),
+                Err(error) => Answer::Failed(error),
+            };
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        Ok(())
+    }
 }
 
 impl asmr::Engine for AsmrEngine {
@@ -423,9 +534,9 @@ impl asmr::Engine for AsmrEngine {
             .collect();
         self.quiet = !first && arrived.is_empty();
         for answer in arrived {
-            self.state.busy = false;
             match answer {
                 Answer::Connected(server, token) => {
+                    self.state.busy = false;
                     self.server = server.clone();
                     self.token = token.clone();
                     self.state.server = server.clone();
@@ -436,12 +547,14 @@ impl asmr::Engine for AsmrEngine {
                     self.load_jobs();
                 }
                 Answer::Search(works, query) => {
+                    self.state.busy = false;
                     self.state.works = works;
                     self.state.searched = query;
                     self.state.message = format!("找到 {} 个作品", self.state.works.len());
                     self.load_jobs();
                 }
                 Answer::Detail(work_id, title, tracks) => {
+                    self.state.busy = false;
                     self.state.detail_work_id = work_id;
                     self.state.detail_title = title;
                     self.state.tracks = tracks;
@@ -450,13 +563,26 @@ impl asmr::Engine for AsmrEngine {
                     self.state.message = "请选择要下载的文件夹或文件".into();
                 }
                 Answer::Jobs(jobs) => {
+                    self.state.busy = false;
                     self.state.jobs = jobs;
                 }
                 Answer::Created => {
+                    self.state.busy = false;
                     self.state.message = "任务已提交".into();
                     self.load_jobs();
                 }
+                Answer::Progress(percent, message) => {
+                    self.state.busy = true;
+                    self.state.message = format!("{message} {percent}%");
+                }
+                Answer::Imported(_count, message) => {
+                    self.state.busy = false;
+                    self.state.message = message;
+                    self.state.error.clear();
+                    self.load_jobs();
+                }
                 Answer::Failed(error) => {
+                    self.state.busy = false;
                     self.state.error = error.clone();
                     self.state.message = String::new();
                 }
@@ -467,4 +593,237 @@ impl asmr::Engine for AsmrEngine {
     fn quiet(&self) -> bool {
         self.quiet
     }
+}
+
+fn asmr_import_root() -> PathBuf {
+    #[cfg(target_os = "ios")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(enji_kit::store::dir)
+            .join("Documents")
+            .join("ASMR")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        enji_kit::store::dir().join("ASMRImports")
+    }
+}
+
+fn extract_zip(zip_path: &Path, destination: &Path) -> Result<(), String> {
+    let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let Some(relative) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        if relative.components().any(|part| {
+            matches!(
+                part,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
+            continue;
+        }
+        if entry.is_dir() {
+            fs::create_dir_all(destination.join(relative)).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if !allowed_import_file(&relative) {
+            continue;
+        }
+        let output = destination.join(relative);
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        fs::write(output, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn allowed_import_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "flac"
+            | "mp3"
+            | "m4a"
+            | "wav"
+            | "aac"
+            | "ogg"
+            | "opus"
+            | "wma"
+            | "srt"
+            | "ass"
+            | "lrc"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "json"
+            | "txt"
+    )
+}
+
+fn is_audio(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "flac" | "mp3" | "m4a" | "wav" | "aac" | "ogg" | "opus" | "wma"
+    )
+}
+
+fn collect_files(root: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, files);
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+}
+
+fn count_audio_files(root: &Path) -> usize {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    files.into_iter().filter(|path| is_audio(path)).count()
+}
+
+fn write_bilingual_lyrics(root: &Path) -> usize {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    let mut written = 0;
+    for audio in files.iter().filter(|path| is_audio(path)) {
+        let Some(parent) = audio.parent() else {
+            continue;
+        };
+        let Some(stem) = audio.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let zh_path = parent.join(format!("{stem}.chs.srt"));
+        let ja_path = parent.join(format!("{stem}.jpn.srt"));
+        let plain_path = parent.join(format!("{stem}.srt"));
+        let zh_text = fs::read_to_string(&zh_path)
+            .ok()
+            .or_else(|| fs::read_to_string(&plain_path).ok());
+        let ja_text = fs::read_to_string(&ja_path).ok();
+        if zh_text.is_none() && ja_text.is_none() {
+            continue;
+        }
+        let zh = zh_text
+            .as_deref()
+            .map(parse_srt)
+            .unwrap_or_default();
+        let ja = ja_text
+            .as_deref()
+            .map(parse_srt)
+            .unwrap_or_default();
+        let lrc = build_bilingual_lrc(&zh, &ja);
+        if lrc.is_empty() {
+            continue;
+        }
+        let lrc_path = parent.join(format!("{stem}.lrc"));
+        if fs::write(&lrc_path, lrc).is_ok() {
+            written += 1;
+        }
+    }
+    written
+}
+
+fn parse_srt(text: &str) -> Vec<(i64, String)> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut cues = Vec::new();
+    for block in normalized.split("\n\n") {
+        let lines: Vec<&str> = block.lines().collect();
+        let Some(time_index) = lines.iter().position(|line| line.contains("-->")) else {
+            continue;
+        };
+        let Some((left, _)) = lines[time_index].split_once("-->") else {
+            continue;
+        };
+        let Some(start) = parse_srt_time(left.trim()) else {
+            continue;
+        };
+        let text = lines
+            .iter()
+            .skip(time_index + 1)
+            .map(|line| strip_srt_markup(line.trim()))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !text.is_empty() {
+            cues.push((start, text));
+        }
+    }
+    cues.sort_by_key(|(time, _)| *time);
+    cues
+}
+
+fn parse_srt_time(value: &str) -> Option<i64> {
+    let parts: Vec<&str> = value.replace(',', ".").split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let hours: f64 = parts[0].parse().ok()?;
+    let minutes: f64 = parts[1].parse().ok()?;
+    let seconds: f64 = parts[2].parse().ok()?;
+    Some(((hours * 3600.0 + minutes * 60.0 + seconds) * 1000.0).round() as i64)
+}
+
+fn strip_srt_markup(value: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in value.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace('{', "").replace('}', "")
+}
+
+fn lrc_stamp(millis: i64) -> String {
+    let centis = (millis.max(0) + 5) / 10;
+    format!("[{:02}:{:02}.{:02}]", centis / 6000, centis / 100 % 60, centis % 100)
+}
+
+fn build_bilingual_lrc(zh: &[(i64, String)], ja: &[(i64, String)]) -> String {
+    let mut out = String::new();
+    if zh.is_empty() {
+        for (time, text) in ja {
+            out.push_str(&format!("{}{}\n", lrc_stamp(*time), text));
+        }
+        return out;
+    }
+    for (index, (time, chinese)) in zh.iter().enumerate() {
+        let japanese = ja
+            .get(index)
+            .filter(|(other, _)| (*other - *time).abs() <= 150)
+            .or_else(|| {
+                ja.iter()
+                    .min_by_key(|(other, _)| (*other - *time).abs())
+                    .filter(|(other, _)| (*other - *time).abs() <= 150)
+            })
+            .map(|(_, text)| text.as_str());
+        if let Some(japanese) = japanese {
+            out.push_str(&format!("{}{}\n", lrc_stamp(*time), japanese));
+        }
+        out.push_str(&format!("{}{}\n", lrc_stamp(*time), chinese));
+    }
+    out
 }

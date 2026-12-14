@@ -117,6 +117,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                 }
                                 if job.artifact != "" {
                                     Text(content: tr! { "zh-Hans" => "成品：{name}", "en" => "Artifact: {name}"; name: job.artifact }, style: caption, emphasis: secondary)
+                                    Button(id: asmr_download_artifact, label: tr! { "zh-Hans" => "下载到手机并导入音乐库", "en" => "Download and Import to Library" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.download_artifact(job.job_id)
                                 }
                                 if job.error != "" {
                                     Text(content: job.error, style: caption, emphasis: secondary, lines: 2)
