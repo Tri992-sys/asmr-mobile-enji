@@ -1,0 +1,44 @@
+name: Build mobile iOS baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: asmr-ios
+          workspaces: . -> target
+
+      - name: Add WebUI target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Add iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Install pinned Bern CLI
+        shell: bash
+        run: |
+          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
+          test -n "$rev"
+          cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$rev" bern-cli
+
+      - name: Build iOS package
+        run: bern package --target ios
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-enji-ios-baseline
+          path: target/bern/dist/*
+          if-no-files-found: error
+          retention-days: 30
