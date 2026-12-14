@@ -9,14 +9,30 @@ pub struct AsmrDraft {
     pub server: String,
     pub token: String,
     pub query: String,
+    pub wallpaper_file: String,
 }
 
 #[component]
 pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
     ui! {
-        ScrollView(restore_key: "asmr:home") {
-            Column(gap: 18, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
+        Stack {
+            if asmr.has_wallpaper {
+                Stack(under_bars: true) {
+                    Image(source: asmr.wallpaper, fit: cover)
+                    Canvas(label: asmr.detail_title) {
+                        Shape(kind: rect, fill: surface.canvas, opacity: 0.52)
+                    }
+                }
+            }
+            ScrollView(restore_key: "asmr:home") {
+                Column(gap: 18, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
                 Text(content: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }, style: large_title)
+                Row(gap: 8) {
+                    Button(id: asmr_pick_wallpaper, label: tr! { "zh-Hans" => "选择自定义壁纸", "en" => "Choose Wallpaper" }, icon: "photo", pick: draft.wallpaper_file, files: ".png .jpg .jpeg .webp") => asmr.set_wallpaper(draft.wallpaper_file)
+                    if asmr.has_wallpaper {
+                        Button(id: asmr_clear_wallpaper, label: tr! { "zh-Hans" => "恢复默认背景", "en" => "Clear Wallpaper" }, icon: "arrow.uturn.backward", prominence: plain) => asmr.clear_wallpaper()
+                    }
+                }
 
                 if !asmr.connected {
                     Column(gap: 10, padding_y: 8) {
@@ -86,6 +102,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                     }
                                     Spacer
                                 }
+                                Image(source: work.cover, width: 96, height: 70, fit: cover, corner: 8, label: work.title)
                                 Text(content: work.title, style: headline, bold: true, lines: 2)
                                 if work.meta != "" {
                                     Text(content: work.meta, style: caption, emphasis: secondary, lines: 2)
@@ -127,6 +144,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                     }
                 }
             }
+        }
         }
     }
 }

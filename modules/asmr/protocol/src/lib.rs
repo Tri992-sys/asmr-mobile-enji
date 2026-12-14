@@ -16,8 +16,7 @@ pub mod asmr {
         pub circle: String,
         #[content]
         pub meta: String,
-        #[content]
-        pub cover: String,
+        pub cover: MediaSource,
         #[content]
         pub tags: String,
         pub nsfw: bool,
@@ -69,6 +68,8 @@ pub mod asmr {
         pub detail_work_id: String,
         #[content]
         pub detail_title: String,
+        pub wallpaper: MediaSource,
+        pub has_wallpaper: bool,
         pub selected_count: i64,
         pub selected_bytes: i64,
         #[keyed(id)]
@@ -104,5 +105,9 @@ pub mod asmr {
         /// Download the finished ZIP to the phone, import its audio into
         /// Enji's local library and generate bilingual LRC from SRT files.
         fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError>;
+        /// Store a phone-picked image as the ASMR page wallpaper.
+        fn set_wallpaper(&mut self, file: String) -> Result<(), CommandError>;
+        /// Remove the custom ASMR wallpaper.
+        fn clear_wallpaper(&mut self) -> Result<(), CommandError>;
     }
 }

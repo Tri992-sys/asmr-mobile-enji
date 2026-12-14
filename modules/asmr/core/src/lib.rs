@@ -4,6 +4,7 @@
 use asmr_protocol::asmr::{self, Job, State, Track, Work};
 use asmr_protocol::asmr::Commands as _;
 use bern::CommandError;
+use bern::media::MediaSource;
 use enji_protocol::enji;
 use enji_kit::store;
 use futures_util::StreamExt;
@@ -121,6 +122,10 @@ impl Default for AsmrEngine {
         let saved = store::read("asmr_session.json");
         let server = saved["server"].as_str().unwrap_or("").to_string();
         let token = saved["token"].as_str().unwrap_or("").to_string();
+        let wallpaper = store::read("asmr_wallpaper.json")["url"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         Self {
             state: State {
                 connected: false,
@@ -136,6 +141,8 @@ impl Default for AsmrEngine {
                 detail_open: false,
                 detail_work_id: String::new(),
                 detail_title: String::new(),
+                wallpaper: MediaSource::new(wallpaper.clone()),
+                has_wallpaper: !wallpaper.is_empty(),
                 selected_count: 0,
                 selected_bytes: 0,
                 works: Vec::new(),
@@ -177,7 +184,7 @@ impl AsmrEngine {
         request
     }
 
-    fn works(raw: Vec<ApiWork>) -> Vec<Work> {
+    fn works(raw: Vec<ApiWork>, server: &str) -> Vec<Work> {
         raw.into_iter()
             .enumerate()
             .map(|(index, item)| {
@@ -186,13 +193,20 @@ impl AsmrEngine {
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
+                let cover = if item.cover.starts_with("http://") || item.cover.starts_with("https://") {
+                    item.cover
+                } else if item.cover.starts_with('/') {
+                    format!("{}{}", server.trim_end_matches('/'), item.cover)
+                } else {
+                    String::new()
+                };
                 Work {
                     id: index as i64,
                     work_id: item.id,
                     title: item.title,
                     circle: item.circle,
                     meta,
-                    cover: item.cover,
+                    cover: MediaSource::new(cover),
                     tags: item.tags,
                     nsfw: item.nsfw,
                 }
@@ -306,10 +320,11 @@ impl asmr::Commands for AsmrEngine {
         self.state.error.clear();
         self.state.message = "正在检索".into();
         let request = self.request(reqwest::Method::POST, "/api/search", Some(json!({"query": query, "page_size": 20})));
+        let server = self.server.clone();
         self.spawn(async move {
             match request.send().await {
                 Ok(response) if response.status().is_success() => match response.json::<SearchReply>().await {
-                    Ok(reply) => Answer::Search(Self::works(reply.works), query),
+                    Ok(reply) => Answer::Search(Self::works(reply.works, &server), query),
                     Err(error) => Answer::Failed(error.to_string()),
                 },
                 Ok(response) => Answer::Failed(format!("检索失败：HTTP {}", response.status())),
@@ -510,6 +525,26 @@ impl asmr::Commands for AsmrEngine {
                 waker.wake();
             }
         });
+        Ok(())
+    }
+
+    fn set_wallpaper(&mut self, file: String) -> Result<(), CommandError> {
+        let file = file.trim().to_string();
+        if file.is_empty() {
+            return Err(CommandError::new("missing_wallpaper", "没有选择图片"));
+        }
+        store::write("asmr_wallpaper.json", &json!({"url": file}));
+        self.state.wallpaper = MediaSource::new(file);
+        self.state.has_wallpaper = true;
+        self.state.message = "自定义壁纸已更新".into();
+        Ok(())
+    }
+
+    fn clear_wallpaper(&mut self) -> Result<(), CommandError> {
+        store::write("asmr_wallpaper.json", &json!({"url": ""}));
+        self.state.wallpaper = MediaSource::new("");
+        self.state.has_wallpaper = false;
+        self.state.message = "已恢复默认背景".into();
         Ok(())
     }
 }
