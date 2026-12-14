@@ -272,7 +272,7 @@ pub fn app(
             }
             // Set to stay in the background, closing the window leaves
             // Enji playing here.
-            StatusItem(shown: app.on_close == CloseAction::Background, image: "assets/tray.svg", label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }) {
+            StatusItem(shown: app.on_close == CloseAction::Background, image: "assets/tray.svg", label: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }) {
                 if app.mini_window_supported {
                     CommandItem(id: tray_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, checked: app.mini_window) => app.toggle_mini_window()
                     Divider
@@ -281,7 +281,7 @@ pub fn app(
                 CommandItem(id: tray_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
                 CommandItem(id: tray_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
             }
-            Window(id: main, title: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }, initial: open, chrome: unified, width: 1200, height: 780, min_width: 960, min_height: 700) {
+            Window(id: main, title: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }, initial: open, chrome: unified, width: 1200, height: 780, min_width: 960, min_height: 700) {
                 main_window(app: app)
             }
             Window(id: desktop_lyrics_settings, title: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, initial: closed, role: utility, overlay: "lyrics", width: 340, height: 520) {
@@ -492,8 +492,8 @@ pub fn desktop_shell(
             Sidebar(id: pages, selection: nav.page, fallback: Page::Local, persist_width: true) {
                 SidebarHeader(role: title) {
                     Row(gap: 8, align: center) {
-                        Image(source: "assets/mark.png", width: 22, height: 22, label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" })
-                        Text(content: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }, style: headline, bold: true)
+                        Image(source: "assets/mark.png", width: 22, height: 22, label: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" })
+                        Text(content: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }, style: headline, bold: true)
                     }
                 }
                 Pages(slot: main)
