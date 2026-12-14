@@ -82,7 +82,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                 Row(gap: 8, align: center) {
                                     Text(content: work.work_id, style: caption, emphasis: secondary)
                                     if work.nsfw {
-                                        Text(content: "18+", style: caption, emphasis: secondary)
+                                        Text(content: tr! { "zh-Hans" => "18+", "en" => "18+" }, style: caption, emphasis: secondary)
                                     }
                                     Spacer
                                 }

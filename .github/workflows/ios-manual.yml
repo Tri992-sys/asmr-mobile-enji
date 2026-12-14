@@ -25,7 +25,15 @@ jobs:
       - name: Add iOS targets
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
+      - name: Cache Bern CLI
+        id: bern-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/bern
+          key: bern-e783a34d83a6762ae1a662765a1c15752d46c950
+
       - name: Install pinned Bern CLI
+        if: steps.bern-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
