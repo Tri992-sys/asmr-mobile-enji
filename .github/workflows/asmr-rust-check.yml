@@ -19,5 +19,8 @@ jobs:
           key: asmr-rust-check
           workspaces: . -> target
 
+      - name: Install native check dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
       - name: Check ASMR core
         run: cargo check -p asmr-core
