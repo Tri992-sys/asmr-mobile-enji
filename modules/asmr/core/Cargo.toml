@@ -19,6 +19,3 @@ tokio.workspace = true
 futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 lofty = "0.25.5"
-
-[build-dependencies]
-cc = "1"

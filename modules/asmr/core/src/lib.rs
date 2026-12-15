@@ -5,19 +5,17 @@ use asmr_protocol::asmr::Commands as _;
 use asmr_protocol::asmr::{self, Job, LocalAlbum, LocalAudio, State, Track, Work};
 use bern::CommandError;
 use bern::media::MediaSource;
-use enji_kit::store;
 use enji_protocol::enji;
+use enji_kit::store;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-mod ios_background;
 
 #[derive(Clone, Deserialize)]
 struct ApiWork {
@@ -125,35 +123,6 @@ struct BaiduCredential {
     expires_at: u64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-struct PhoneDownload {
-    #[serde(default)]
-    transfer: String,
-    #[serde(default)]
-    job_id: String,
-    #[serde(default)]
-    allow_cellular: bool,
-    #[serde(default)]
-    phase: String,
-    #[serde(default)]
-    final_dir: String,
-    #[serde(default)]
-    refresh_used: bool,
-}
-
-static IOS_WAKE: OnceLock<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = OnceLock::new();
-static PHONE_DOWNLOAD_FILE: OnceLock<Mutex<()>> = OnceLock::new();
-
-unsafe extern "C" fn asmr_ios_background_wake() {
-    let callback = IOS_WAKE
-        .get()
-        .and_then(|slot| slot.lock().ok())
-        .and_then(|slot| slot.clone());
-    if let Some(callback) = callback {
-        callback();
-    }
-}
-
 #[derive(Deserialize)]
 struct BaiduFileMetaItem {
     #[serde(default)]
@@ -224,13 +193,6 @@ enum Answer {
     Imported(usize, String),
     PollJobs,
     Failed(String),
-    IosWake,
-    IosStarted(String),
-    IosResolveFailed(String, String),
-    IosImported {
-        transfer: String,
-        result: Result<(usize, String), String>,
-    },
 }
 
 pub struct AsmrEngine {
@@ -245,8 +207,6 @@ pub struct AsmrEngine {
     detail_cache: HashMap<String, (String, Vec<CatalogNode>)>,
     poll_scheduled: bool,
     baidu_credentials: HashMap<String, BaiduCredential>,
-    phone_download: Option<PhoneDownload>,
-    phone_watcher: bool,
 }
 
 impl Default for AsmrEngine {
@@ -258,63 +218,6 @@ impl Default for AsmrEngine {
             .as_str()
             .unwrap_or("")
             .to_string();
-        let phone_download: Option<PhoneDownload> =
-            serde_json::from_value(store::read("asmr_download.json")).ok();
-        #[cfg(target_os = "ios")]
-        ios_background::initialize();
-        let (initial_phase, initial_active, initial_progress, initial_message, initial_job) =
-            match phone_download.as_ref() {
-                Some(download) if download.phase == "downloading" => (
-                    "downloading",
-                    true,
-                    -1,
-                    "正在从百度网盘后台下载".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "importing" => (
-                    "importing",
-                    true,
-                    -1,
-                    "正在解压并导入音乐库".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "resolving" => (
-                    "resolving",
-                    true,
-                    -1,
-                    "正在恢复下载地址".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "import_failed" => (
-                    "import_failed",
-                    false,
-                    -1,
-                    "已下载完成，但导入没有完成；可以只重试导入".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "waiting_address" => (
-                    "waiting_address",
-                    false,
-                    -1,
-                    "等待重新连接电脑以获取下载地址".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "failed" => (
-                    "failed",
-                    false,
-                    -1,
-                    "后台下载没有完成，可以重新下载".to_string(),
-                    download.job_id.clone(),
-                ),
-                Some(download) if download.phase == "done" => (
-                    "done",
-                    false,
-                    -1,
-                    "已下载、解压并导入本地音乐库".to_string(),
-                    download.job_id.clone(),
-                ),
-                _ => ("", false, -1, String::new(), String::new()),
-            };
         Self {
             state: State {
                 connected: false,
@@ -334,12 +237,6 @@ impl Default for AsmrEngine {
                 has_wallpaper: !wallpaper.is_empty(),
                 selected_count: 0,
                 selected_bytes: 0,
-                download_prompt_job_id: String::new(),
-                download_active: initial_active,
-                download_phase: initial_phase.into(),
-                download_progress: initial_progress,
-                download_message: initial_message,
-                download_job_id: initial_job,
                 works: Vec::new(),
                 tracks: Vec::new(),
                 jobs: Vec::new(),
@@ -356,16 +253,12 @@ impl Default for AsmrEngine {
             detail_cache: HashMap::new(),
             poll_scheduled: false,
             baidu_credentials: HashMap::new(),
-            phone_download,
-            phone_watcher: false,
         }
     }
 }
 
 fn parent_path(path: &str) -> Option<&str> {
-    path.rsplit_once('/')
-        .map(|(parent, _)| parent)
-        .filter(|parent| !parent.is_empty())
+    path.rsplit_once('/').map(|(parent, _)| parent).filter(|parent| !parent.is_empty())
 }
 
 fn base_name(path: &str) -> &str {
@@ -473,407 +366,7 @@ impl AsmrEngine {
         });
     }
 
-    fn set_download_status(
-        &mut self,
-        active: bool,
-        phase: &str,
-        progress: i64,
-        message: &str,
-        job_id: &str,
-    ) {
-        self.state.download_active = active;
-        self.state.busy = active;
-        self.state.download_phase = phase.into();
-        self.state.download_progress = progress;
-        self.state.download_message = message.into();
-        self.state.download_job_id = job_id.into();
-        if active {
-            self.state.error.clear();
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    fn save_phone_download(&self) {
-        if let Some(download) = self.phone_download.as_ref() {
-            persist_phone_download(download);
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    fn ios_credential(&mut self, job_id: &str) -> Option<BaiduCredential> {
-        if let Some(credential) = self
-            .baidu_credentials
-            .get(job_id)
-            .filter(|credential| credential.expires_at > unix_now() + 60)
-            .cloned()
-        {
-            return Some(credential);
-        }
-        let saved = ios_background::credential_get(job_id);
-        let credential = serde_json::from_str::<BaiduCredential>(&saved).ok()?;
-        if credential.expires_at <= unix_now() + 60 {
-            ios_background::credential_remove(job_id);
-            return None;
-        }
-        self.baidu_credentials
-            .insert(job_id.to_string(), credential.clone());
-        Some(credential)
-    }
-
-    #[cfg(target_os = "ios")]
-    fn start_ios_download(
-        &mut self,
-        job_id: String,
-        allow_cellular: bool,
-    ) -> Result<(), CommandError> {
-        let job_id = job_id.trim().to_string();
-        if job_id.is_empty() {
-            return Err(CommandError::new("missing_job", "任务编号为空"));
-        }
-        if self.state.download_active {
-            return Err(CommandError::new("download_busy", "已有手机下载正在进行"));
-        }
-        self.state.download_prompt_job_id.clear();
-        if let Some(old) = self.phone_download.as_ref() {
-            let _ = ios_background::remove(&old.transfer);
-            ios_background::credential_remove(&old.job_id);
-        }
-        let safe_job: String = job_id
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .take(32)
-            .collect();
-        let transfer = format!("{}-{}-{}", unix_now(), std::process::id(), safe_job);
-        let download = PhoneDownload {
-            transfer: transfer.clone(),
-            job_id: job_id.clone(),
-            allow_cellular,
-            phase: "resolving".into(),
-            final_dir: String::new(),
-            refresh_used: false,
-        };
-        self.phone_download = Some(download);
-        self.save_phone_download();
-        self.set_download_status(true, "resolving", -1, "正在获取百度网盘下载地址", &job_id);
-        self.start_ios_resolution(transfer, job_id, allow_cellular, false);
-        Ok(())
-    }
-
-    #[cfg(target_os = "ios")]
-    fn start_ios_resolution(
-        &mut self,
-        transfer: String,
-        job_id: String,
-        allow_cellular: bool,
-        refresh_used: bool,
-    ) {
-        let credential = self.ios_credential(&job_id);
-        let fs_id = self
-            .state
-            .jobs
-            .iter()
-            .find(|job| job.job_id == job_id)
-            .map(|job| job.baidu_fs_id.clone())
-            .unwrap_or_default();
-        let pc_resolve_request = self.request(
-            reqwest::Method::GET,
-            &format!("/api/baidu/download/{job_id}"),
-            None,
-        );
-        self.spawn(async move {
-            let resolved = async {
-                let info = if let Some(credential) = credential.as_ref() {
-                    if fs_id.is_empty() {
-                        resolve_baidu_via_pc(pc_resolve_request)
-                            .await
-                            .map_err(|error| format!("获取百度网盘下载地址失败：{error}"))?
-                    } else {
-                        match fetch_baidu_download_info(&credential.token, &fs_id).await {
-                            Ok(info) => info,
-                            Err(direct_error) => resolve_baidu_via_pc(pc_resolve_request)
-                                .await
-                                .map_err(|fallback| {
-                                    format!(
-                                        "百度网盘直连失败：{direct_error}；电脑回退也失败：{fallback}"
-                                    )
-                                })?,
-                        }
-                    }
-                } else {
-                    resolve_baidu_via_pc(pc_resolve_request)
-                        .await
-                        .map_err(|error| format!("获取百度网盘下载地址失败：{error}"))?
-                };
-                let mut url = reqwest::Url::parse(&info.url)
-                    .map_err(|error| format!("百度网盘地址无效：{error}"))?;
-                if !info.access_token.is_empty()
-                    && !url.query_pairs().any(|(key, _)| key == "access_token")
-                {
-                    url.query_pairs_mut()
-                        .append_pair("access_token", &info.access_token);
-                }
-                let downloading = PhoneDownload {
-                    transfer: transfer.clone(),
-                    job_id: job_id.clone(),
-                    allow_cellular,
-                    phase: "downloading".into(),
-                    final_dir: String::new(),
-                    refresh_used,
-                };
-                persist_phone_download(&downloading);
-                ios_background::start(
-                    &transfer,
-                    &job_id,
-                    url.as_str(),
-                    if info.user_agent.is_empty() {
-                        "pan.baidu.com"
-                    } else {
-                        &info.user_agent
-                    },
-                    info.size,
-                    allow_cellular,
-                )?;
-                Ok::<(), String>(())
-            }
-            .await;
-            match resolved {
-                Ok(()) => Answer::IosStarted(transfer),
-                Err(error) => {
-                    persist_phone_download(&PhoneDownload {
-                        transfer: transfer.clone(),
-                        job_id,
-                        allow_cellular,
-                        phase: "waiting_address".into(),
-                        final_dir: String::new(),
-                        refresh_used,
-                    });
-                    Answer::IosResolveFailed(transfer, error)
-                }
-            }
-        });
-    }
-
-    #[cfg(target_os = "ios")]
-    fn install_phone_watcher(&mut self) {
-        if self.phone_watcher {
-            return;
-        }
-        let inbox = self.inbox.clone();
-        let wake = bern::wake::waker();
-        let callback_inbox = inbox.clone();
-        let callback_wake = wake.clone();
-        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            callback_inbox
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(Answer::IosWake);
-            if let Some(waker) = callback_wake.as_ref() {
-                waker.wake();
-            }
-        });
-        if let Ok(mut slot) = IOS_WAKE.get_or_init(|| Mutex::new(None)).lock() {
-            *slot = Some(callback);
-        }
-        ios_background::set_callback(Some(asmr_ios_background_wake));
-        self.phone_watcher = true;
-        enji_kit::runtime().spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                inbox
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .push(Answer::IosWake);
-                if let Some(waker) = wake.as_ref() {
-                    waker.wake();
-                }
-            }
-        });
-        self.resume_phone_download();
-    }
-
-    #[cfg(target_os = "ios")]
-    fn resume_phone_download(&mut self) {
-        let Some(download) = self.phone_download.clone() else {
-            return;
-        };
-        match download.phase.as_str() {
-            "importing" => {
-                self.set_download_status(
-                    true,
-                    "importing",
-                    -1,
-                    "正在恢复解压并导入音乐库",
-                    &download.job_id,
-                );
-                self.spawn_ios_import(download.transfer, download.job_id);
-            }
-            "resolving" => {
-                self.set_download_status(
-                    true,
-                    "resolving",
-                    -1,
-                    "正在恢复百度网盘下载地址",
-                    &download.job_id,
-                );
-                self.start_ios_resolution(
-                    download.transfer,
-                    download.job_id,
-                    download.allow_cellular,
-                    download.refresh_used,
-                );
-            }
-            "downloading" => {
-                self.set_download_status(
-                    true,
-                    "downloading",
-                    -1,
-                    if download.allow_cellular {
-                        "正在从百度网盘后台下载"
-                    } else {
-                        "正在通过 Wi‑Fi 后台下载；离开 Wi‑Fi 时会暂停"
-                    },
-                    &download.job_id,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    fn sync_phone_download(&mut self) {
-        let Some(download) = self.phone_download.clone() else {
-            return;
-        };
-        let snapshot = ios_background::snapshot();
-        let Some(transfer) = snapshot
-            .into_iter()
-            .find(|transfer| transfer.transfer == download.transfer)
-        else {
-            if download.phase == "downloading" {
-                let waiting = PhoneDownload {
-                    phase: "waiting_address".into(),
-                    ..download.clone()
-                };
-                self.phone_download = Some(waiting);
-                self.save_phone_download();
-                self.set_download_status(
-                    false,
-                    "waiting_address",
-                    -1,
-                    "系统没有保留这个后台任务；连接电脑后可重新获取下载地址",
-                    &download.job_id,
-                );
-            }
-            return;
-        };
-        match transfer.phase.as_str() {
-            "running" | "preparing" => {
-                let progress = if transfer.expected > 0 {
-                    ((transfer.bytes.min(transfer.expected) * 100) / transfer.expected) as i64
-                } else {
-                    0
-                };
-                self.set_download_status(
-                    true,
-                    "downloading",
-                    progress,
-                    &transfer.message,
-                    &download.job_id,
-                );
-            }
-            "completed" => {
-                if matches!(download.phase.as_str(), "importing" | "import_failed") {
-                    return;
-                }
-                let importing = PhoneDownload {
-                    phase: "importing".into(),
-                    ..download.clone()
-                };
-                self.phone_download = Some(importing);
-                self.save_phone_download();
-                self.set_download_status(
-                    true,
-                    "importing",
-                    -1,
-                    "下载完成，正在解压并导入音乐库",
-                    &download.job_id,
-                );
-                self.spawn_ios_import(download.transfer, download.job_id);
-            }
-            "failed" | "interrupted" => {
-                if download.phase == "importing" || download.phase == "import_failed" {
-                    return;
-                }
-                if transfer.error_kind == "response" && !download.refresh_used {
-                    let refreshing = PhoneDownload {
-                        phase: "resolving".into(),
-                        refresh_used: true,
-                        ..download.clone()
-                    };
-                    self.phone_download = Some(refreshing);
-                    self.save_phone_download();
-                    self.set_download_status(
-                        true,
-                        "resolving",
-                        -1,
-                        "下载地址已失效，正在重新获取",
-                        &download.job_id,
-                    );
-                    self.start_ios_resolution(
-                        download.transfer,
-                        download.job_id,
-                        download.allow_cellular,
-                        true,
-                    );
-                    return;
-                }
-                let failed = PhoneDownload {
-                    phase: "failed".into(),
-                    ..download.clone()
-                };
-                self.phone_download = Some(failed);
-                self.save_phone_download();
-                let message = if transfer.message.is_empty() {
-                    "后台下载失败，请重新下载".to_string()
-                } else {
-                    transfer.message
-                };
-                self.set_download_status(false, "failed", -1, &message, &download.job_id);
-                self.state.error = message;
-            }
-            _ => {}
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    fn spawn_ios_import(&self, transfer: String, job_id: String) {
-        self.spawn(async move {
-            let import_transfer = transfer.clone();
-            let import_job = job_id.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let assertion = ios_background::begin_processing();
-                let result = import_downloaded_zip(&import_transfer, &import_job);
-                ios_background::end_processing(assertion);
-                result
-            })
-            .await
-            .unwrap_or_else(|error| Err(format!("导入线程异常：{error}")));
-            Answer::IosImported { transfer, result }
-        });
-    }
-
-    fn request(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> reqwest::RequestBuilder {
+    fn request(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> reqwest::RequestBuilder {
         let base = self.server.trim_end_matches('/');
         let mut request = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -896,14 +389,13 @@ impl AsmrEngine {
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
-                let cover =
-                    if item.cover.starts_with("http://") || item.cover.starts_with("https://") {
-                        item.cover
-                    } else if item.cover.starts_with('/') {
-                        format!("{}{}", server.trim_end_matches('/'), item.cover)
-                    } else {
-                        String::new()
-                    };
+                let cover = if item.cover.starts_with("http://") || item.cover.starts_with("https://") {
+                    item.cover
+                } else if item.cover.starts_with('/') {
+                    format!("{}{}", server.trim_end_matches('/'), item.cover)
+                } else {
+                    String::new()
+                };
                 Work {
                     id: index as i64,
                     work_id: item.id,
@@ -977,8 +469,8 @@ impl AsmrEngine {
         let mut local = Vec::new();
         let mut albums: Vec<LocalAlbum> = Vec::new();
         for (index, song) in core.local.iter().enumerate() {
-            let imported =
-                song.file.contains("/Documents/ASMR/") || song.file.contains("ASMRImports");
+            let imported = song.file.contains("/Documents/ASMR/")
+                || song.file.contains("ASMRImports");
             if !imported {
                 continue;
             }
@@ -1034,34 +526,30 @@ impl AsmrEngine {
                 .send()
                 .await
             {
-                Ok(response) if response.status().is_success() => {
-                    match response.json::<JobsReply>().await {
-                        Ok(reply) => {
-                            let credentials = reply
-                                .jobs
-                                .iter()
-                                .filter(|job| {
-                                    !job.baidu_access_token.is_empty()
-                                        && job.baidu_token_expires_at > unix_now() + 60
-                                })
-                                .map(|job| {
-                                    (
-                                        job.id.clone(),
-                                        BaiduCredential {
-                                            token: job.baidu_access_token.clone(),
-                                            expires_at: job.baidu_token_expires_at,
-                                        },
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            Answer::Jobs(Self::jobs(reply.jobs), credentials)
-                        }
-                        Err(error) => Answer::Failed(error.to_string()),
+                Ok(response) if response.status().is_success() => match response.json::<JobsReply>().await {
+                    Ok(reply) => {
+                        let credentials = reply
+                            .jobs
+                            .iter()
+                            .filter(|job| {
+                                !job.baidu_access_token.is_empty()
+                                    && job.baidu_token_expires_at > unix_now() + 60
+                            })
+                            .map(|job| {
+                                (
+                                    job.id.clone(),
+                                    BaiduCredential {
+                                        token: job.baidu_access_token.clone(),
+                                        expires_at: job.baidu_token_expires_at,
+                                    },
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        Answer::Jobs(Self::jobs(reply.jobs), credentials)
                     }
-                }
-                Ok(response) => {
-                    Answer::Failed(format!("任务列表请求失败：HTTP {}", response.status()))
-                }
+                    Err(error) => Answer::Failed(error.to_string()),
+                },
+                Ok(response) => Answer::Failed(format!("任务列表请求失败：HTTP {}", response.status())),
                 Err(error) => Answer::Failed(error.to_string()),
             }
         });
@@ -1103,7 +591,10 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-async fn fetch_baidu_download_info(token: &str, fs_id: &str) -> Result<BaiduDownloadReply, String> {
+async fn fetch_baidu_download_info(
+    token: &str,
+    fs_id: &str,
+) -> Result<BaiduDownloadReply, String> {
     let mut url = reqwest::Url::parse("https://pan.baidu.com/rest/2.0/xpan/multimedia")
         .map_err(|e| e.to_string())?;
     url.query_pairs_mut()
@@ -1124,10 +615,7 @@ async fn fetch_baidu_download_info(token: &str, fs_id: &str) -> Result<BaiduDown
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(format!(
-            "百度网盘文件信息请求失败：HTTP {}",
-            response.status()
-        ));
+        return Err(format!("百度网盘文件信息请求失败：HTTP {}", response.status()));
     }
     let reply = response
         .json::<BaiduFileMetaReply>()
@@ -1177,17 +665,7 @@ impl asmr::Commands for AsmrEngine {
         let server = server.trim().trim_end_matches('/').to_string();
         let token = token.trim().to_string();
         if server.is_empty() || token.is_empty() {
-            return Err(CommandError::new(
-                "missing_connection",
-                "请填写电脑地址和访问令牌",
-            ));
-        }
-        #[cfg(target_os = "ios")]
-        if self.server != server || self.token != token {
-            for job_id in self.baidu_credentials.keys() {
-                ios_background::credential_remove(job_id);
-            }
-            self.baidu_credentials.clear();
+            return Err(CommandError::new("missing_connection", "请填写电脑地址和访问令牌"));
         }
         self.server = server.clone();
         self.token = token.clone();
@@ -1207,13 +685,11 @@ impl asmr::Commands for AsmrEngine {
                 .send()
                 .await
             {
-                Ok(response) if response.status().is_success() => {
-                    match response.json::<HealthReply>().await {
-                        Ok(health) if health.ok => Answer::Connected(server, token),
-                        Ok(_) => Answer::Failed("电脑端返回异常".into()),
-                        Err(error) => Answer::Failed(error.to_string()),
-                    }
-                }
+                Ok(response) if response.status().is_success() => match response.json::<HealthReply>().await {
+                    Ok(health) if health.ok => Answer::Connected(server, token),
+                    Ok(_) => Answer::Failed("电脑端返回异常".into()),
+                    Err(error) => Answer::Failed(error.to_string()),
+                },
                 Ok(response) => Answer::Failed(format!("连接失败：HTTP {}", response.status())),
                 Err(error) => Answer::Failed(error.to_string()),
             };
@@ -1236,20 +712,14 @@ impl asmr::Commands for AsmrEngine {
         self.state.busy = true;
         self.state.error.clear();
         self.state.message = "正在检索".into();
-        let request = self.request(
-            reqwest::Method::POST,
-            "/api/search",
-            Some(json!({"query": query, "page_size": 20})),
-        );
+        let request = self.request(reqwest::Method::POST, "/api/search", Some(json!({"query": query, "page_size": 20})));
         let server = self.server.clone();
         self.spawn(async move {
             match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    match response.json::<SearchReply>().await {
-                        Ok(reply) => Answer::Search(Self::works(reply.works, &server), query),
-                        Err(error) => Answer::Failed(error.to_string()),
-                    }
-                }
+                Ok(response) if response.status().is_success() => match response.json::<SearchReply>().await {
+                    Ok(reply) => Answer::Search(Self::works(reply.works, &server), query),
+                    Err(error) => Answer::Failed(error.to_string()),
+                },
                 Ok(response) => Answer::Failed(format!("检索失败：HTTP {}", response.status())),
                 Err(error) => Answer::Failed(error.to_string()),
             }
@@ -1284,24 +754,14 @@ impl asmr::Commands for AsmrEngine {
         self.state.detail_work_id = work_id.clone();
         self.state.detail_title = work_id.clone();
         self.state.message = "正在读取文件夹，请稍候".into();
-        let request = self.request(
-            reqwest::Method::POST,
-            "/api/detail",
-            Some(json!({"work_id": work_id.clone()})),
-        );
+        let request = self.request(reqwest::Method::POST, "/api/detail", Some(json!({"work_id": work_id.clone()})));
         self.spawn(async move {
             match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    match response.json::<DetailReply>().await {
-                        Ok(reply) => {
-                            Answer::Detail(work_id, reply.title.clone(), catalog_from_reply(reply))
-                        }
-                        Err(error) => Answer::Failed(error.to_string()),
-                    }
-                }
-                Ok(response) => {
-                    Answer::Failed(format!("读取文件夹失败：HTTP {}", response.status()))
-                }
+                Ok(response) if response.status().is_success() => match response.json::<DetailReply>().await {
+                    Ok(reply) => Answer::Detail(work_id, reply.title.clone(), catalog_from_reply(reply)),
+                    Err(error) => Answer::Failed(error.to_string()),
+                },
+                Ok(response) => Answer::Failed(format!("读取文件夹失败：HTTP {}", response.status())),
                 Err(error) => Answer::Failed(error.to_string()),
             }
         });
@@ -1336,9 +796,7 @@ impl asmr::Commands for AsmrEngine {
             if descendants.is_empty() {
                 return Ok(());
             }
-            let selected = !descendants
-                .iter()
-                .all(|index| self.catalog[*index].selected);
+            let selected = !descendants.iter().all(|index| self.catalog[*index].selected);
             for index in descendants {
                 self.catalog[index].selected = selected;
             }
@@ -1376,11 +834,7 @@ impl asmr::Commands for AsmrEngine {
     }
 
     fn create_job(&mut self, work_id: String, selected_only: bool) -> Result<(), CommandError> {
-        let work_id = if work_id.is_empty() {
-            self.state.detail_work_id.clone()
-        } else {
-            work_id
-        };
+        let work_id = if work_id.is_empty() { self.state.detail_work_id.clone() } else { work_id };
         let files = if selected_only {
             self.catalog
                 .iter()
@@ -1391,10 +845,7 @@ impl asmr::Commands for AsmrEngine {
             Vec::new()
         };
         if selected_only && files.is_empty() {
-            return Err(CommandError::new(
-                "empty_selection",
-                "请至少选择一个音频文件",
-            ));
+            return Err(CommandError::new("empty_selection", "请至少选择一个音频文件"));
         }
         self.state.busy = true;
         self.state.error.clear();
@@ -1414,102 +865,71 @@ impl asmr::Commands for AsmrEngine {
         Ok(())
     }
 
-    fn request_download(&mut self, job_id: String) -> Result<(), CommandError> {
+    fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError> {
         let job_id = job_id.trim().to_string();
         if job_id.is_empty() {
             return Err(CommandError::new("missing_job", "任务编号为空"));
         }
-        if self.state.download_active || self.state.busy {
-            return Err(CommandError::new("download_busy", "已有操作正在进行"));
+        if self.server.is_empty() || self.token.is_empty() {
+            return Err(CommandError::new("missing_connection", "请先连接电脑"));
         }
-        #[cfg(target_os = "ios")]
-        {
-            self.state.download_prompt_job_id = job_id;
-            Ok(())
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            self.download_artifact(job_id, true)
-        }
-    }
-
-    fn cancel_download_choice(&mut self) -> Result<(), CommandError> {
-        self.state.download_prompt_job_id.clear();
-        Ok(())
-    }
-
-    fn retry_download_import(&mut self) -> Result<(), CommandError> {
-        #[cfg(target_os = "ios")]
-        {
-            if self.state.download_active {
-                return Err(CommandError::new("download_busy", "导入正在进行"));
-            }
-            let Some(download) = self.phone_download.as_mut() else {
-                return Err(CommandError::new("missing_download", "没有可重试的导入"));
-            };
-            if download.phase != "import_failed" {
-                return Err(CommandError::new("missing_download", "没有可重试的导入"));
-            }
-            let transfer = download.transfer.clone();
-            let job_id = download.job_id.clone();
-            download.phase = "importing".into();
-            self.save_phone_download();
-            self.set_download_status(true, "importing", -1, "正在重新解压并导入音乐库", &job_id);
-            self.spawn_ios_import(transfer, job_id);
-            Ok(())
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            Err(CommandError::new(
-                "ios_only",
-                "导入重试只适用于 iOS 后台下载",
-            ))
-        }
-    }
-
-    fn download_artifact(
-        &mut self,
-        job_id: String,
-        allow_cellular: bool,
-    ) -> Result<(), CommandError> {
-        #[cfg(target_os = "ios")]
-        {
-            return self.start_ios_download(job_id, allow_cellular);
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            let _ = allow_cellular;
-            let job_id = job_id.trim().to_string();
-            if job_id.is_empty() {
-                return Err(CommandError::new("missing_job", "任务编号为空"));
-            }
-            if self.server.is_empty() || self.token.is_empty() {
-                return Err(CommandError::new("missing_connection", "请先连接电脑"));
-            }
-            self.state.busy = true;
-            self.state.error.clear();
-            self.state.message = "正在获取百度网盘下载地址".into();
-            let fs_id = self
-                .state
-                .jobs
-                .iter()
-                .find(|job| job.job_id == job_id)
-                .map(|job| job.baidu_fs_id.clone())
-                .unwrap_or_default();
-            let credential = self
-                .baidu_credentials
-                .get(&job_id)
-                .filter(|credential| credential.expires_at > unix_now() + 60)
-                .cloned();
-            let pc_resolve_request = self.request(
-                reqwest::Method::GET,
-                &format!("/api/baidu/download/{job_id}"),
-                None,
-            );
-            let inbox = self.inbox.clone();
-            let waker = bern::wake::waker();
-            enji_kit::runtime().spawn(async move {
+        self.state.busy = true;
+        self.state.error.clear();
+        self.state.message = "正在获取百度网盘下载地址".into();
+        let fs_id = self
+            .state
+            .jobs
+            .iter()
+            .find(|job| job.job_id == job_id)
+            .map(|job| job.baidu_fs_id.clone())
+            .unwrap_or_default();
+        let credential = self
+            .baidu_credentials
+            .get(&job_id)
+            .filter(|credential| credential.expires_at > unix_now() + 60)
+            .cloned();
+        let pc_resolve_request = self.request(
+            reqwest::Method::GET,
+            &format!("/api/baidu/download/{job_id}"),
+            None,
+        );
+        let inbox = self.inbox.clone();
+        let waker = bern::wake::waker();
+        enji_kit::runtime().spawn(async move {
             let answer = async {
+                let root = asmr_import_root();
+                let safe_job = safe_import_name(&job_id);
+                let transfer = format!("direct-{safe_job}");
+                let downloads = root.join(".downloads");
+                fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
+                let part = downloads.join(format!("{safe_job}.zip.part"));
+                let zip_path = downloads.join(format!("{safe_job}.zip"));
+
+                // A completed ZIP whose extraction/tagging failed is already
+                // on disk. Retrying must import it without downloading the
+                // whole album from Baidu again.
+                if zip_path.is_file() {
+                    inbox
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(Answer::Progress(100, "正在解压并导入音乐库".into()));
+                    if let Some(waker) = waker.clone() {
+                        waker.wake();
+                    }
+                    let import_transfer = transfer.clone();
+                    let import_job = job_id.clone();
+                    let import_zip = zip_path.clone();
+                    let (audio_count, message) =
+                        tokio::task::spawn_blocking(move || {
+                            import_direct_download(&import_transfer, &import_job, &import_zip)
+                        })
+                        .await
+                        .map_err(|error| format!("导入任务异常退出：{error}"))??;
+                    let _ = fs::remove_file(&zip_path);
+                    let _ = fs::remove_dir(&downloads);
+                    return Ok::<(usize, String), String>((audio_count, message));
+                }
+
                 let info = if let Some(credential) = credential.as_ref() {
                     if fs_id.is_empty() {
                         resolve_baidu_via_pc(pc_resolve_request)
@@ -1540,11 +960,6 @@ impl asmr::Commands for AsmrEngine {
                     url.query_pairs_mut()
                         .append_pair("access_token", &info.access_token);
                 }
-                let root = asmr_import_root();
-                let downloads = root.join(".downloads");
-                fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
-                let part = downloads.join(format!("{job_id}.zip.part"));
-                let zip_path = downloads.join(format!("{job_id}.zip"));
                 let mut existing = fs::metadata(&part).map(|value| value.len()).unwrap_or(0);
                 let user_agent = if info.user_agent.is_empty() {
                     "pan.baidu.com"
@@ -1649,28 +1064,20 @@ impl asmr::Commands for AsmrEngine {
                     waker.wake();
                 }
 
-                let staging = root.join(format!(".import-{job_id}"));
-                let final_dir = root.join(&job_id);
-                if staging.exists() {
-                    let _ = fs::remove_dir_all(&staging);
-                }
-                fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-                extract_zip(&zip_path, &staging)?;
-                let lyric_count = write_bilingual_lyrics(&staging);
-                if final_dir.exists() {
-                    fs::remove_dir_all(&final_dir).map_err(|e| e.to_string())?;
-                }
-                fs::rename(&staging, &final_dir).map_err(|e| e.to_string())?;
+                let import_transfer = transfer.clone();
+                let import_job = job_id.clone();
+                let import_zip = zip_path.clone();
+                let (audio_count, message) =
+                    tokio::task::spawn_blocking(move || {
+                        import_direct_download(&import_transfer, &import_job, &import_zip)
+                    })
+                    .await
+                    .map_err(|error| format!("导入任务异常退出：{error}"))??;
                 let _ = fs::remove_file(&zip_path);
-                let _ = fs::remove_dir_all(&downloads);
-                let audio_count = count_audio_files(&final_dir);
-                enji::calls::rescan();
-                Ok::<(usize, String), String>((
-                    audio_count,
-                    format!(
-                        "已导入 {audio_count} 个音频、{lyric_count} 份双语歌词到本地音乐库"
-                    ),
-                ))
+                // Remove the directory only when this was its last partial ZIP;
+                // interrupted downloads for other jobs must remain resumable.
+                let _ = fs::remove_dir(&downloads);
+                Ok::<(usize, String), String>((audio_count, message))
             }
             .await;
             let answer = match answer {
@@ -1682,8 +1089,7 @@ impl asmr::Commands for AsmrEngine {
                 waker.wake();
             }
         });
-            Ok(())
-        }
+        Ok(())
     }
 
     fn set_wallpaper(&mut self, file: MediaSource) -> Result<(), CommandError> {
@@ -1747,11 +1153,6 @@ impl asmr::Engine for AsmrEngine {
     fn wake(&mut self) {
         let first = !self.started;
         self.started = true;
-        #[cfg(target_os = "ios")]
-        {
-            self.install_phone_watcher();
-            self.sync_phone_download();
-        }
         if first && !self.server.is_empty() && !self.token.is_empty() {
             let server = self.server.clone();
             let token = self.token.clone();
@@ -1774,38 +1175,8 @@ impl asmr::Engine for AsmrEngine {
                     self.state.connected = true;
                     self.state.error.clear();
                     self.state.message = "电脑已连接".into();
-                    store::write(
-                        "asmr_session.json",
-                        &json!({"server": server, "token": token}),
-                    );
+                    store::write("asmr_session.json", &json!({"server": server, "token": token}));
                     self.load_jobs();
-                    #[cfg(target_os = "ios")]
-                    if self
-                        .phone_download
-                        .as_ref()
-                        .is_some_and(|download| download.phase == "waiting_address")
-                        && !self.state.download_active
-                    {
-                        if let Some(download) = self.phone_download.as_mut() {
-                            download.phase = "resolving".into();
-                        }
-                        self.save_phone_download();
-                        if let Some(download) = self.phone_download.clone() {
-                            self.set_download_status(
-                                true,
-                                "resolving",
-                                -1,
-                                "正在重新获取百度网盘下载地址",
-                                &download.job_id,
-                            );
-                            self.start_ios_resolution(
-                                download.transfer,
-                                download.job_id,
-                                download.allow_cellular,
-                                download.refresh_used,
-                            );
-                        }
-                    }
                 }
                 Answer::Search(works, query) => {
                     self.state.busy = false;
@@ -1826,10 +1197,6 @@ impl asmr::Engine for AsmrEngine {
                 }
                 Answer::Jobs(jobs, credentials) => {
                     for (job_id, credential) in credentials {
-                        #[cfg(target_os = "ios")]
-                        if let Ok(value) = serde_json::to_string(&credential) {
-                            let _ = ios_background::credential_set(&job_id, &value);
-                        }
                         self.baidu_credentials.insert(job_id, credential);
                     }
                     let active = jobs_need_poll(&jobs);
@@ -1862,94 +1229,6 @@ impl asmr::Engine for AsmrEngine {
                     self.state.error = error.clone();
                     self.state.message = String::new();
                 }
-                Answer::IosWake => {
-                    #[cfg(target_os = "ios")]
-                    self.sync_phone_download();
-                }
-                Answer::IosStarted(transfer) => {
-                    #[cfg(target_os = "ios")]
-                    if let Some((allow_cellular, job_id)) = self
-                        .phone_download
-                        .as_mut()
-                        .filter(|download| download.transfer == transfer)
-                        .map(|download| {
-                            download.phase = "downloading".into();
-                            (download.allow_cellular, download.job_id.clone())
-                        })
-                    {
-                        self.save_phone_download();
-                        self.set_download_status(
-                            true,
-                            "downloading",
-                            -1,
-                            if allow_cellular {
-                                "正在从百度网盘后台下载"
-                            } else {
-                                "正在通过 Wi‑Fi 后台下载；离开 Wi‑Fi 时会暂停"
-                            },
-                            &job_id,
-                        );
-                    }
-                }
-                Answer::IosResolveFailed(transfer, error) => {
-                    #[cfg(target_os = "ios")]
-                    if let Some(job_id) = self
-                        .phone_download
-                        .as_mut()
-                        .filter(|download| download.transfer == transfer)
-                        .map(|download| {
-                            download.phase = "waiting_address".into();
-                            download.job_id.clone()
-                        })
-                    {
-                        self.save_phone_download();
-                        self.set_download_status(
-                            false,
-                            "waiting_address",
-                            -1,
-                            "暂时无法取得下载地址；连接电脑后会继续",
-                            &job_id,
-                        );
-                        self.state.error = error;
-                    }
-                }
-                Answer::IosImported { transfer, result } => {
-                    #[cfg(target_os = "ios")]
-                    let job_id = self
-                        .phone_download
-                        .as_ref()
-                        .filter(|download| download.transfer == transfer)
-                        .map(|download| download.job_id.clone());
-                    #[cfg(target_os = "ios")]
-                    if let Some(job_id) = job_id {
-                        match result {
-                            Ok((_count, message)) => {
-                                if let Some(download) = self.phone_download.as_mut() {
-                                    download.phase = "done".into();
-                                    ios_background::credential_remove(&job_id);
-                                }
-                                self.save_phone_download();
-                                self.set_download_status(false, "done", -1, &message, &job_id);
-                                self.state.message = message;
-                                self.load_jobs();
-                            }
-                            Err(error) => {
-                                if let Some(download) = self.phone_download.as_mut() {
-                                    download.phase = "import_failed".into();
-                                }
-                                self.save_phone_download();
-                                self.set_download_status(
-                                    false,
-                                    "import_failed",
-                                    -1,
-                                    "文件已下载，但导入没有完成；可以只重试导入",
-                                    &job_id,
-                                );
-                                self.state.error = error;
-                            }
-                        }
-                    }
-                }
             }
         }
         if self.sync_local() {
@@ -1962,49 +1241,23 @@ impl asmr::Engine for AsmrEngine {
     }
 }
 
-fn persist_phone_download(download: &PhoneDownload) {
-    let _guard = PHONE_DOWNLOAD_FILE
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let directory = store::dir();
-    if fs::create_dir_all(&directory).is_err() {
-        return;
+fn asmr_import_root() -> PathBuf {
+    #[cfg(target_os = "ios")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(enji_kit::store::dir)
+            .join("Documents")
+            .join("ASMR")
     }
-    let temporary = directory.join("asmr_download.json.tmp");
-    let destination = directory.join("asmr_download.json");
-    let Ok(bytes) = serde_json::to_vec(download) else {
-        return;
-    };
-    let Ok(mut file) = fs::File::create(&temporary) else {
-        return;
-    };
-    if file.write_all(&bytes).is_err() || file.sync_all().is_err() {
-        let _ = fs::remove_file(&temporary);
-        return;
-    }
-    drop(file);
-    if fs::rename(&temporary, &destination).is_err() {
-        // Windows cannot replace an open/target file. This branch is only for
-        // desktop builds; iOS gets an atomic replacement from rename.
-        #[cfg(not(target_os = "ios"))]
-        {
-            let _ = fs::remove_file(&destination);
-            let _ = fs::rename(&temporary, &destination);
-        }
-        #[cfg(target_os = "ios")]
-        {
-            let _ = fs::remove_file(&temporary);
-        }
+    #[cfg(not(target_os = "ios"))]
+    {
+        enji_kit::store::dir().join("ASMRImports")
     }
 }
 
-#[cfg(target_os = "ios")]
-fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String), String> {
-    let root = asmr_import_root();
-    let downloads = root.join(".downloads");
-    let zip_path = downloads.join(format!("{transfer}.zip"));
-    let safe_job: String = job_id
+fn safe_import_name(value: &str) -> String {
+    let safe: String = value
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
@@ -2015,11 +1268,26 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
         })
         .take(64)
         .collect();
-    let safe_job = if safe_job.trim_matches('_').is_empty() {
+    if safe.trim_matches('_').is_empty() {
         "ASMR".into()
     } else {
-        safe_job
-    };
+        safe
+    }
+}
+
+/// Import a ZIP downloaded by the foreground transfer into the local library.
+///
+/// The download and UI run in this app process, but extraction, tag/cover
+/// writing and lyric generation still finish before the album is exposed to
+/// the library. The marker makes a retry after an interrupted import
+/// idempotent instead of creating a duplicate album.
+fn import_direct_download(
+    transfer: &str,
+    job_id: &str,
+    zip_path: &Path,
+) -> Result<(usize, String), String> {
+    let root = asmr_import_root();
+    let safe_job = safe_import_name(job_id);
     let marker_name = ".asmr-import.json";
     let marker_value = json!({"version": 1, "transfer": transfer});
     let already_imported = |directory: &Path| -> bool {
@@ -2046,19 +1314,21 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
     };
     if already_imported(&final_dir) {
         let count = count_audio_files(&final_dir);
-        let _ = ios_background::remove(transfer);
         enji::calls::rescan();
-        return Ok((count, format!("已导入 {count} 个音频到本地音乐库")));
+        return Ok((
+            count,
+            format!("已导入 {count} 个音频；这张专辑已在音乐库中"),
+        ));
     }
     if !zip_path.is_file() {
         return Err("已下载的压缩包不存在；请重新下载".into());
     }
-    let staging = root.join(format!(".import-{transfer}"));
+    let staging = root.join(format!(".import-{}", safe_import_name(transfer)));
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
     fs::create_dir_all(&staging).map_err(|error| format!("无法创建导入目录：{error}"))?;
-    if let Err(error) = extract_zip(&zip_path, &staging) {
+    if let Err(error) = extract_zip(zip_path, &staging) {
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("解压失败：{error}"));
     }
@@ -2090,26 +1360,10 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
     }
     let audio_count = count_audio_files(&final_dir);
     enji::calls::rescan();
-    let _ = ios_background::remove(transfer);
     Ok((
         audio_count,
         format!("已导入 {audio_count} 个音频、{lyric_count} 份同名双语歌词到本地音乐库"),
     ))
-}
-
-fn asmr_import_root() -> PathBuf {
-    #[cfg(target_os = "ios")]
-    {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(enji_kit::store::dir)
-            .join("Documents")
-            .join("ASMR")
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        enji_kit::store::dir().join("ASMRImports")
-    }
 }
 
 fn extract_zip(zip_path: &Path, destination: &Path) -> Result<(), String> {
@@ -2139,8 +1393,11 @@ fn extract_zip(zip_path: &Path, destination: &Path) -> Result<(), String> {
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let mut file = fs::File::create(output).map_err(|error| error.to_string())?;
-        std::io::copy(&mut entry, &mut file).map_err(|error| error.to_string())?;
+        let mut output_file = fs::File::create(output).map_err(|e| e.to_string())?;
+        // Stream large FLAC/WAV entries straight to disk. Reading a whole
+        // album member into a Vec can exhaust the phone while importing the
+        // very downloads this path exists to restore.
+        std::io::copy(&mut entry, &mut output_file).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -2224,8 +1481,14 @@ fn write_bilingual_lyrics(root: &Path) -> usize {
         if zh_text.is_none() && ja_text.is_none() {
             continue;
         }
-        let zh = zh_text.as_deref().map(parse_srt).unwrap_or_default();
-        let ja = ja_text.as_deref().map(parse_srt).unwrap_or_default();
+        let zh = zh_text
+            .as_deref()
+            .map(parse_srt)
+            .unwrap_or_default();
+        let ja = ja_text
+            .as_deref()
+            .map(parse_srt)
+            .unwrap_or_default();
         let lrc = build_bilingual_lrc(&zh, &ja);
         if lrc.is_empty() {
             continue;
@@ -2410,12 +1673,7 @@ fn strip_srt_markup(value: &str) -> String {
 
 fn lrc_stamp(millis: i64) -> String {
     let centis = (millis.max(0) + 5) / 10;
-    format!(
-        "[{:02}:{:02}.{:02}]",
-        centis / 6000,
-        centis / 100 % 60,
-        centis % 100
-    )
+    format!("[{:02}:{:02}.{:02}]", centis / 6000, centis / 100 % 60, centis % 100)
 }
 
 fn build_bilingual_lrc(zh: &[(i64, String)], ja: &[(i64, String)]) -> String {

@@ -61,7 +61,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                 Column(gap: 6, padding_x: 12, padding_y: 10) {
                                     Text(content: job.title, style: headline, bold: true, lines: 1)
                                     Text(content: tr! { "zh-Hans" => "已处理完成，可下载到手机", "en" => "Ready to download to this phone" }, style: caption, emphasis: secondary)
-                                    Button(id: asmr_download_completed_artifact, label: tr! { "zh-Hans" => "下载并保存到音声专辑", "en" => "Download and Save to Albums" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy && !asmr.download_active) => asmr.request_download(job.job_id)
+                                    Button(id: asmr_download_completed_artifact, label: tr! { "zh-Hans" => "下载并保存到音声专辑", "en" => "Download and Save to Albums" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.download_artifact(job.job_id)
                                 }
                             }
                         }
@@ -178,28 +178,6 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
 
                     Column(gap: 10, padding_y: 8) {
                         Text(content: tr! { "zh-Hans" => "任务", "en" => "Jobs" }, style: title3, bold: true)
-                        if asmr.download_prompt_job_id != "" {
-                            Column(gap: 8, padding_x: 12, padding_y: 10) {
-                                Text(content: tr! { "zh-Hans" => "选择本次后台下载可使用的网络", "en" => "Choose networks for this background download" }, style: headline, bold: true)
-                                Text(content: tr! { "zh-Hans" => "仅 Wi‑Fi 会在离开 Wi‑Fi 和个人热点时暂停，回到 Wi‑Fi 后继续。", "en" => "Wi‑Fi only pauses when Wi‑Fi and Personal Hotspot are unavailable, then resumes." }, style: caption, emphasis: secondary, lines: 3)
-                                Row(gap: 8, padding_y: 4) {
-                                    Button(id: asmr_download_wifi_only, label: tr! { "zh-Hans" => "仅 Wi‑Fi", "en" => "Wi‑Fi Only" }, icon: "wifi", prominence: prominent, enabled: !asmr.download_active) => asmr.download_artifact(asmr.download_prompt_job_id, false)
-                                    Button(id: asmr_download_any_network, label: tr! { "zh-Hans" => "Wi‑Fi 和蜂窝", "en" => "Wi‑Fi + Cellular" }, icon: "antenna.radiowaves.left.and.right", prominence: prominent, enabled: !asmr.download_active) => asmr.download_artifact(asmr.download_prompt_job_id, true)
-                                }
-                                Button(id: asmr_download_choice_cancel, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, icon: "xmark", prominence: plain, width: fill) => asmr.cancel_download_choice()
-                            }
-                        }
-                        if asmr.download_phase != "" {
-                            Column(gap: 4, padding_x: 12, padding_y: 10) {
-                                Text(content: asmr.download_message, style: headline, bold: true, lines: 3)
-                                if asmr.download_progress >= 0 {
-                                    Text(content: tr! { "zh-Hans" => "手机下载进度 {progress}%", "en" => "Phone download {progress}%"; progress: asmr.download_progress }, style: caption, emphasis: secondary)
-                                }
-                                if asmr.download_phase == "import_failed" {
-                                    Button(id: asmr_retry_download_import, label: tr! { "zh-Hans" => "只重试导入，不重新下载", "en" => "Retry Import Without Downloading Again" }, icon: "arrow.clockwise", prominence: prominent, width: fill, enabled: !asmr.download_active) => asmr.retry_download_import()
-                                }
-                            }
-                        }
                         ForEach(items: asmr.jobs, key: id) |job| {
                             if !(job.status == "completed" && job.baidu_status == "uploaded") {
                             Column(gap: 5, padding_x: 12, padding_y: 10) {
@@ -225,7 +203,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                     Button(id: asmr_open_baidu, label: tr! { "zh-Hans" => "在百度网盘打开", "en" => "Open in Baidu Netdisk" }, icon: "arrow.up.right.square", prominence: prominent, width: fill) => asmr.open_url(job.baidu_url)
                                 }
                                 if job.baidu_status == "uploaded" {
-                                    Button(id: asmr_download_artifact, label: tr! { "zh-Hans" => "从百度网盘下载并导入音乐库", "en" => "Download from Baidu Netdisk and Import" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy && !asmr.download_active) => asmr.request_download(job.job_id)
+                                    Button(id: asmr_download_artifact, label: tr! { "zh-Hans" => "从百度网盘下载并导入音乐库", "en" => "Download from Baidu Netdisk and Import" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.download_artifact(job.job_id)
                                 }
                                 if job.error != "" {
                                     Text(content: job.error, style: caption, emphasis: secondary, lines: 2)
