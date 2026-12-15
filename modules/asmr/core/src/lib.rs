@@ -100,6 +100,23 @@ struct ArtifactReply {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct BaiduDownloadReply {
+    url: String,
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    user_agent: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct ApiErrorReply {
+    #[serde(default)]
+    error: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct JobReply {
     id: String,
@@ -144,6 +161,7 @@ enum Answer {
     Created,
     Progress(i64, String),
     Imported(usize, String),
+    PollJobs,
     Failed(String),
 }
 
@@ -157,6 +175,7 @@ pub struct AsmrEngine {
     catalog: Vec<CatalogNode>,
     expanded: HashSet<String>,
     detail_cache: HashMap<String, (String, Vec<CatalogNode>)>,
+    poll_scheduled: bool,
 }
 
 impl Default for AsmrEngine {
@@ -200,6 +219,7 @@ impl Default for AsmrEngine {
             catalog: Vec::new(),
             expanded: HashSet::new(),
             detail_cache: HashMap::new(),
+            poll_scheduled: false,
         }
     }
 }
@@ -461,6 +481,34 @@ impl AsmrEngine {
             }
         });
     }
+
+    fn schedule_jobs_refresh(&mut self) {
+        if self.poll_scheduled {
+            return;
+        }
+        self.poll_scheduled = true;
+        let inbox = self.inbox.clone();
+        let waker = bern::wake::waker();
+        enji_kit::runtime().spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            inbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Answer::PollJobs);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+}
+
+fn jobs_need_poll(jobs: &[Job]) -> bool {
+    jobs.iter().any(|job| {
+        !matches!(
+            job.status.as_str(),
+            "completed" | "completed_with_errors" | "failed" | "interrupted"
+        ) || job.baidu_status == "uploading"
+    })
 }
 
 impl asmr::Commands for AsmrEngine {
@@ -678,30 +726,109 @@ impl asmr::Commands for AsmrEngine {
         }
         self.state.busy = true;
         self.state.error.clear();
-        self.state.message = "正在下载成品".into();
-        let request = self.request(
+        self.state.message = "正在获取百度网盘下载地址".into();
+        let resolve_request = self.request(
             reqwest::Method::GET,
-            &format!("/api/artifacts/{job_id}"),
+            &format!("/api/baidu/download/{job_id}"),
             None,
         );
         let inbox = self.inbox.clone();
         let waker = bern::wake::waker();
         enji_kit::runtime().spawn(async move {
             let answer = async {
-                let response = request.send().await.map_err(|e| e.to_string())?;
+                let response = resolve_request.send().await.map_err(|e| e.to_string())?;
                 if !response.status().is_success() {
-                    return Err(format!("下载成品失败：HTTP {}", response.status()));
+                    let status = response.status();
+                    let text = response.text().await.unwrap_or_default();
+                    let detail = serde_json::from_str::<ApiErrorReply>(&text)
+                        .ok()
+                        .map(|reply| reply.error)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| text.chars().take(200).collect());
+                    return Err(format!("获取百度网盘下载地址失败：HTTP {status} {detail}"));
                 }
-                let total = response.content_length().unwrap_or(0);
+                let info = response
+                    .json::<BaiduDownloadReply>()
+                    .await
+                    .map_err(|e| format!("百度网盘下载地址响应异常：{e}"))?;
+                let mut url =
+                    reqwest::Url::parse(&info.url).map_err(|e| format!("百度网盘地址无效：{e}"))?;
+                if !info.access_token.is_empty()
+                    && !url.query_pairs().any(|(key, _)| key == "access_token")
+                {
+                    url.query_pairs_mut()
+                        .append_pair("access_token", &info.access_token);
+                }
                 let root = asmr_import_root();
                 let downloads = root.join(".downloads");
                 fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
                 let part = downloads.join(format!("{job_id}.zip.part"));
                 let zip_path = downloads.join(format!("{job_id}.zip"));
-                let mut file = fs::File::create(&part).map_err(|e| e.to_string())?;
+                let mut existing = fs::metadata(&part).map(|value| value.len()).unwrap_or(0);
+                let user_agent = if info.user_agent.is_empty() {
+                    "pan.baidu.com"
+                } else {
+                    &info.user_agent
+                };
+                let client = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let new_request = || {
+                    client
+                        .get(url.clone())
+                        .header("User-Agent", user_agent)
+                        .header("Referer", "https://pan.baidu.com/")
+                };
+                let mut request = new_request();
+                if existing > 0 {
+                    request = request.header("Range", format!("bytes={existing}-"));
+                }
+                let mut response = request.send().await.map_err(|e| e.to_string())?;
+                if existing > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                    let _ = fs::remove_file(&part);
+                    existing = 0;
+                    response = new_request().send().await.map_err(|e| e.to_string())?;
+                }
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(format!("百度网盘下载失败：HTTP {status}"));
+                }
+                let content_type = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if content_type.contains("application/json")
+                    || content_type.contains("text/html")
+                {
+                    let text = response.text().await.unwrap_or_default();
+                    return Err(format!(
+                        "百度网盘拒绝下载：{}",
+                        text.chars().take(200).collect::<String>()
+                    ));
+                }
+                let remaining = response.content_length().unwrap_or(0);
+                let resumed = existing > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+                let mut done = if resumed { existing } else { 0 };
+                let total = if resumed {
+                    info.size.max(done + remaining)
+                } else if info.size > 0 {
+                    info.size
+                } else {
+                    remaining
+                };
+                let mut file = if resumed {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&part)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    fs::File::create(&part).map_err(|e| e.to_string())?
+                };
                 let mut stream = response.bytes_stream();
-                let mut done = 0u64;
-                let mut last_report = 0u64;
+                let mut last_report = done;
                 while let Some(chunk) = stream.next().await {
                     let chunk = chunk.map_err(|e| e.to_string())?;
                     file.write_all(&chunk).map_err(|e| e.to_string())?;
@@ -716,13 +843,18 @@ impl asmr::Commands for AsmrEngine {
                         inbox
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push(Answer::Progress(percent, "正在下载成品".into()));
+                            .push(Answer::Progress(percent, "正在从百度网盘下载".into()));
                         if let Some(waker) = waker.clone() {
                             waker.wake();
                         }
                     }
                 }
                 drop(file);
+                if total > 0 && done < total {
+                    return Err(format!(
+                        "百度网盘下载未完成（{done}/{total} 字节）"
+                    ));
+                }
                 if zip_path.exists() {
                     let _ = fs::remove_file(&zip_path);
                 }
@@ -868,8 +1000,11 @@ impl asmr::Engine for AsmrEngine {
                     }
                 }
                 Answer::Jobs(jobs) => {
-                    self.state.busy = false;
+                    let active = jobs_need_poll(&jobs);
                     self.state.jobs = jobs;
+                    if active {
+                        self.schedule_jobs_refresh();
+                    }
                 }
                 Answer::Created => {
                     self.state.busy = false;
@@ -884,6 +1019,10 @@ impl asmr::Engine for AsmrEngine {
                     self.state.busy = false;
                     self.state.message = message;
                     self.state.error.clear();
+                    self.load_jobs();
+                }
+                Answer::PollJobs => {
+                    self.poll_scheduled = false;
                     self.load_jobs();
                 }
                 Answer::Failed(error) => {

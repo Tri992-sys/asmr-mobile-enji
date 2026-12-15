@@ -151,7 +151,6 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                 }
                                 if job.artifact != "" {
                                     Text(content: tr! { "zh-Hans" => "成品：{name}", "en" => "Artifact: {name}"; name: job.artifact }, style: caption, emphasis: secondary)
-                                    Button(id: asmr_download_artifact, label: tr! { "zh-Hans" => "下载到手机并导入音乐库", "en" => "Download and Import to Library" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.download_artifact(job.job_id)
                                 }
                                 if job.baidu_status != "" {
                                     Text(content: tr! { "zh-Hans" => "百度网盘：{status} {percent}%", "en" => "Baidu Netdisk: {status} {percent}%"; status: job.baidu_status, percent: job.baidu_progress }, style: caption, emphasis: secondary)
@@ -161,6 +160,9 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                 }
                                 if job.baidu_url != "" {
                                     Button(id: asmr_open_baidu, label: tr! { "zh-Hans" => "在百度网盘打开", "en" => "Open in Baidu Netdisk" }, icon: "arrow.up.right.square", prominence: prominent, width: fill) => asmr.open_url(job.baidu_url)
+                                }
+                                if job.baidu_status == "uploaded" {
+                                    Button(id: asmr_download_artifact, label: tr! { "zh-Hans" => "从百度网盘下载并导入音乐库", "en" => "Download from Baidu Netdisk and Import" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy) => asmr.download_artifact(job.job_id)
                                 }
                                 if job.error != "" {
                                     Text(content: job.error, style: caption, emphasis: secondary, lines: 2)
