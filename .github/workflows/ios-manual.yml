@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/bern
-          key: bern-${{ runner.arch }}-e783a34d83a6762ae1a662765a1c15752d46c950
+          key: ${{ runner.arch == 'ARM64' && 'bern-e783a34d83a6762ae1a662765a1c15752d46c950' || 'bern-X64-e783a34d83a6762ae1a662765a1c15752d46c950' }}
 
       - name: Install pinned Bern CLI
         if: steps.bern-cache.outputs.cache-hit != 'true'
@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cargo/bin/bern
-          key: bern-${{ runner.arch }}-e783a34d83a6762ae1a662765a1c15752d46c950
+          key: ${{ runner.arch == 'ARM64' && 'bern-e783a34d83a6762ae1a662765a1c15752d46c950' || 'bern-X64-e783a34d83a6762ae1a662765a1c15752d46c950' }}
 
       - name: Build iOS package
         run: bern package --target ios
