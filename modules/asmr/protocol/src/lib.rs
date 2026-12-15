@@ -81,6 +81,17 @@ pub mod asmr {
         pub cover: MediaSource,
     }
 
+    #[value]
+    pub struct LocalAlbum {
+        pub id: i64,
+        #[content]
+        pub name: String,
+        #[content]
+        pub artists: String,
+        pub cover: MediaSource,
+        pub track_count: i64,
+    }
+
     #[state]
     pub struct State {
         pub connected: bool,
@@ -123,6 +134,8 @@ pub mod asmr {
         pub jobs: Vec<Job>,
         #[keyed(id)]
         pub local: Vec<LocalAudio>,
+        #[keyed(id)]
+        pub local_albums: Vec<LocalAlbum>,
     }
 
     #[commands]
@@ -165,6 +178,8 @@ pub mod asmr {
         fn clear_wallpaper(&mut self) -> Result<(), CommandError>;
         /// Play an imported ASMR audio through Enji's local player.
         fn play_local(&mut self, file: String) -> Result<(), CommandError>;
+        /// Play every imported track of one sound-work album.
+        fn play_album(&mut self, id: i64) -> Result<(), CommandError>;
         /// Open a Baidu Netdisk URL in the system browser/app.
         fn open_url(&mut self, url: String) -> Result<(), CommandError>;
     }

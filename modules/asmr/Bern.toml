@@ -25,8 +25,15 @@ default = "zh-Hans"
 
 [[pages]]
 slot = "main"
-id = "asmr"
-label = { "zh-Hans" = "ASMR", "en" = "ASMR" }
-icon = "waveform"
-component = "asmr_page"
+id = "asmr_albums"
+label = { "zh-Hans" = "音声专辑", "en" = "Albums" }
+icon = "square.stack"
+component = "asmr_albums_page"
 start = true
+
+[[pages]]
+slot = "main"
+id = "asmr_downloads"
+label = { "zh-Hans" = "音声下载", "en" = "Downloads" }
+icon = "arrow.down.circle"
+component = "asmr_page"

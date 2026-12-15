@@ -2,7 +2,7 @@
 //! a small phone-side state for search, file selection and job progress.
 
 use asmr_protocol::asmr::Commands as _;
-use asmr_protocol::asmr::{self, Job, LocalAudio, State, Track, Work};
+use asmr_protocol::asmr::{self, Job, LocalAlbum, LocalAudio, State, Track, Work};
 use bern::CommandError;
 use bern::media::MediaSource;
 use enji_kit::store;
@@ -344,6 +344,7 @@ impl Default for AsmrEngine {
                 tracks: Vec::new(),
                 jobs: Vec::new(),
                 local: Vec::new(),
+                local_albums: Vec::new(),
             },
             inbox: Arc::default(),
             server,
@@ -974,6 +975,7 @@ impl AsmrEngine {
             return false;
         };
         let mut local = Vec::new();
+        let mut albums: Vec<LocalAlbum> = Vec::new();
         for (index, song) in core.local.iter().enumerate() {
             let imported =
                 song.file.contains("/Documents/ASMR/") || song.file.contains("ASMRImports");
@@ -988,6 +990,19 @@ impl AsmrEngine {
                 file: song.file.clone(),
                 cover: song.cover.clone(),
             });
+            if song.album_id != 0 && !song.album.is_empty() {
+                if let Some(album) = albums.iter_mut().find(|album| album.id == song.album_id) {
+                    album.track_count += 1;
+                } else {
+                    albums.push(LocalAlbum {
+                        id: song.album_id,
+                        name: song.album.clone(),
+                        artists: song.artists.clone(),
+                        cover: song.cover.clone(),
+                        track_count: 1,
+                    });
+                }
+            }
         }
         let changed = local.len() != self.state.local.len()
             || local
@@ -995,6 +1010,12 @@ impl AsmrEngine {
                 .zip(self.state.local.iter())
                 .any(|(left, right)| left.file != right.file || left.name != right.name);
         self.state.local = local;
+        let albums_changed = albums.len() != self.state.local_albums.len()
+            || albums.iter().zip(self.state.local_albums.iter()).any(|(left, right)| {
+                left.id != right.id || left.name != right.name || left.track_count != right.track_count
+            });
+        self.state.local_albums = albums;
+        let changed = changed || albums_changed;
         changed
     }
 
@@ -1698,6 +1719,14 @@ impl asmr::Commands for AsmrEngine {
             return Err(CommandError::new("track_missing", "找不到这个本地音轨"));
         };
         let _ = enji::calls::play(enji::Source::Local, index as i64);
+        Ok(())
+    }
+
+    fn play_album(&mut self, id: i64) -> Result<(), CommandError> {
+        if !self.state.local_albums.iter().any(|album| album.id == id) {
+            return Err(CommandError::new("album_missing", "这张音声专辑已经不在音乐库中"));
+        }
+        enji::calls::play_local_album(id);
         Ok(())
     }
 

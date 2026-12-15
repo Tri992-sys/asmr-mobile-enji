@@ -10,6 +10,29 @@ pub struct AsmrDraft {
     pub token: String,
     pub query: String,
     pub wallpaper_file: MediaSource,
+    pub finished: bool,
+}
+
+#[component]
+pub fn asmr_albums_page(asmr: asmr::Client) -> impl View {
+    ui! {
+        ScrollView(restore_key: "asmr:albums") {
+            Column(gap: 16, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
+                Text(content: tr! { "zh-Hans" => "音声专辑", "en" => "Voice Albums" }, style: large_title)
+                Flow(gap: 16) {
+                    ForEach(items: asmr.local_albums, key: id) |album| {
+                        Column(gap: 6, width: if window.compact { 166 } else { 204 }) {
+                            Button(id: asmr_album_card, label: album.name, variant: card) {
+                                Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
+                            } => asmr.play_album(album.id)
+                            Text(content: album.name, style: headline, bold: true, lines: 2)
+                            Text(content: tr! { "zh-Hans" => "{artist} · {count} 首", "en" => "{artist} · {count} songs"; artist: album.artists, count: album.track_count }, style: caption, emphasis: secondary, lines: 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -26,7 +49,24 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
             }
             ScrollView(restore_key: "asmr:home") {
                 Column(gap: 18, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
-                Text(content: tr! { "zh-Hans" => "ASMR 远程", "en" => "ASMR Remote" }, style: large_title)
+                Text(content: tr! { "zh-Hans" => "音声下载", "en" => "Voice Downloads" }, style: large_title)
+                Row(gap: 8) {
+                    Button(id: asmr_downloading_tab, label: tr! { "zh-Hans" => "下载中", "en" => "In Progress" }, icon: "arrow.down.circle", shape: capsule) => draft.finished.set(false)
+                    Button(id: asmr_finished_tab, label: tr! { "zh-Hans" => "已完成", "en" => "Completed" }, icon: "checkmark.circle", shape: capsule) => draft.finished.set(true)
+                }
+                if draft.finished {
+                    Column(gap: 10, padding_y: 8) {
+                        ForEach(items: asmr.jobs, key: id) |job| {
+                            if job.status == "completed" && job.baidu_status == "uploaded" {
+                                Column(gap: 6, padding_x: 12, padding_y: 10) {
+                                    Text(content: job.title, style: headline, bold: true, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "已处理完成，可下载到手机", "en" => "Ready to download to this phone" }, style: caption, emphasis: secondary)
+                                    Button(id: asmr_download_completed_artifact, label: tr! { "zh-Hans" => "下载并保存到音声专辑", "en" => "Download and Save to Albums" }, icon: "arrow.down.circle", prominence: prominent, width: fill, enabled: !asmr.busy && !asmr.download_active) => asmr.request_download(job.job_id)
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(gap: 8) {
                     Button(id: asmr_pick_wallpaper, label: tr! { "zh-Hans" => "选择自定义壁纸", "en" => "Choose Wallpaper" }, icon: "photo", pick: draft.wallpaper_file, files: ".png .jpg .jpeg .webp") => asmr.set_wallpaper(draft.wallpaper_file)
                     if asmr.has_wallpaper {
@@ -34,14 +74,14 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                     }
                 }
 
-                if !asmr.connected {
+                if !draft.finished && !asmr.connected {
                     Column(gap: 10, padding_y: 8) {
                         Text(content: tr! { "zh-Hans" => "连接电脑", "en" => "Connect to PC" }, style: title3, bold: true)
                         TextInput(id: asmr_server, label: tr! { "zh-Hans" => "电脑地址", "en" => "PC address" }, label_hidden: true, value: draft.server, prompt: tr! { "zh-Hans" => "http://电脑Tailscale地址:17653", "en" => "http://tailscale-ip:17653" })
                         TextInput(id: asmr_token, label: tr! { "zh-Hans" => "访问令牌", "en" => "Token" }, label_hidden: true, value: draft.token, prompt: tr! { "zh-Hans" => "访问令牌", "en" => "Access token" })
                         Button(id: asmr_connect, label: tr! { "zh-Hans" => "测试并保存", "en" => "Connect and Save" }, icon: "network", prominence: prominent, width: fill) => asmr.connect(draft.server, draft.token)
                     }
-                } else {
+                } else if !draft.finished && asmr.connected {
                     Column(gap: 10) {
                         Text(content: tr! { "zh-Hans" => "已连接：{server}", "en" => "Connected: {server}"; server: asmr.server }, style: caption, emphasis: secondary)
                         Search(id: asmr_search, value: draft.query, prompt: tr! { "zh-Hans" => "标题、标签、声优或 RJ 号", "en" => "Title, tag, voice actor or RJ" }) => asmr.search(draft.query)
@@ -59,7 +99,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                     Text(content: asmr.error, style: callout, emphasis: secondary)
                 }
 
-                if asmr.detail_open {
+                if !draft.finished && asmr.detail_open {
                     Column(gap: 12) {
                         Row(gap: 10, align: center) {
                             IconButton(id: asmr_detail_back, icon: "chevron.left", prominence: plain, label: tr! { "zh-Hans" => "返回", "en" => "Back" }) => asmr.close_work()
@@ -107,7 +147,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                         }
                         Button(id: asmr_create_selected, label: tr! { "zh-Hans" => "下载并翻译所选文件", "en" => "Download and Translate Selected" }, icon: "arrow.down.to.line", prominence: prominent, width: fill, enabled: !asmr.busy && asmr.selected_count > 0) => asmr.create_job(asmr.detail_work_id, true)
                     }
-                } else if asmr.connected {
+                } else if !draft.finished && asmr.connected {
                     Column(gap: 10) {
                         Text(content: tr! { "zh-Hans" => "搜索结果", "en" => "Search Results" }, style: title3, bold: true)
                         ForEach(items: asmr.works, key: id) |work| {
@@ -161,6 +201,7 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                             }
                         }
                         ForEach(items: asmr.jobs, key: id) |job| {
+                            if !(job.status == "completed" && job.baidu_status == "uploaded") {
                             Column(gap: 5, padding_x: 12, padding_y: 10) {
                                 Row(gap: 8, align: center) {
                                     Text(content: job.title, style: headline, bold: true, lines: 1)
@@ -190,26 +231,10 @@ pub fn asmr_page(asmr: asmr::Client, #[session] draft: AsmrDraft) -> impl View {
                                     Text(content: job.error, style: caption, emphasis: secondary, lines: 2)
                                 }
                             }
-                        }
-                    }
-
-                    Column(gap: 10, padding_y: 8) {
-                        Text(content: tr! { "zh-Hans" => "已导入音声", "en" => "Imported Audio" }, style: title3, bold: true)
-                        ForEach(items: asmr.local, key: id) |audio| {
-                            Row(gap: 10, align: center, padding_x: 10, padding_y: 6) {
-                                Image(source: audio.cover, width: 52, height: 52, fit: cover, corner: 8, label: audio.name)
-                                Column(gap: 2) {
-                                    Text(content: audio.name, style: headline, bold: true, lines: 2)
-                                    if audio.artists != "" {
-                                        Text(content: audio.artists, style: caption, emphasis: secondary, lines: 1)
-                                    }
-                                    Text(content: audio.duration, style: caption, emphasis: secondary, lines: 1)
-                                }
-                                Spacer
-                                IconButton(id: asmr_play_local, icon: "play.fill", prominence: prominent, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => asmr.play_local(audio.file)
                             }
                         }
                     }
+
                 }
             }
         }
