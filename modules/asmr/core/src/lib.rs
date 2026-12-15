@@ -2033,7 +2033,18 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("解压失败：{error}"));
     }
-    let lyric_count = write_bilingual_lyrics(&staging);
+    normalize_lyric_sidecars(&staging)?;
+    write_bilingual_lyrics(&staging);
+    let mut imported_files = Vec::new();
+    collect_files(&staging, &mut imported_files);
+    let lyric_count = imported_files
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"))
+        })
+        .count();
     fs::write(
         staging.join(marker_name),
         serde_json::to_vec(&marker_value).map_err(|error| error.to_string())?,
@@ -2195,6 +2206,38 @@ fn write_bilingual_lyrics(root: &Path) -> usize {
         }
     }
     written
+}
+
+/// Desktop packages made by older versions used `name.chs.lrc`. Phones and
+/// ordinary sidecar players look for the audio's exact base name, so remove
+/// that language suffix before the library is committed. An existing exact
+/// sidecar wins when both copies were packed.
+fn normalize_lyric_sidecars(root: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    for old in files {
+        let Some(name) = old.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".chs.lrc") {
+            continue;
+        }
+        let stem = &name[..name.len() - ".chs.lrc".len()];
+        let exact = old.with_file_name(format!("{stem}.lrc"));
+        let exact_is_usable = fs::metadata(&exact).is_ok_and(|metadata| metadata.len() > 0);
+        if exact_is_usable {
+            fs::remove_file(&old)
+                .map_err(|error| format!("移除重复的字幕文件失败：{}：{error}", old.display()))?;
+        } else {
+            if exact.exists() {
+                fs::remove_file(&exact)
+                    .map_err(|error| format!("替换空字幕文件失败：{}：{error}", exact.display()))?;
+            }
+            fs::rename(&old, &exact)
+                .map_err(|error| format!("规范化字幕文件名失败：{}：{error}", old.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_srt(text: &str) -> Vec<(i64, String)> {
