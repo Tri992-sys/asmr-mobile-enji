@@ -18,3 +18,6 @@ serde_json.workspace = true
 tokio.workspace = true
 futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+cc = "1"

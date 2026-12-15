@@ -102,6 +102,19 @@ pub mod asmr {
         pub has_wallpaper: bool,
         pub selected_count: i64,
         pub selected_bytes: i64,
+        /// A download waiting for the user to choose its network policy.
+        #[content]
+        pub download_prompt_job_id: String,
+        /// The single phone-side download/import operation, also restored
+        /// after the iOS app was suspended or replaced by the system.
+        pub download_active: bool,
+        #[content]
+        pub download_phase: String,
+        pub download_progress: i64,
+        #[content]
+        pub download_message: String,
+        #[content]
+        pub download_job_id: String,
         #[keyed(id)]
         pub works: Vec<Work>,
         #[keyed(id)]
@@ -131,14 +144,21 @@ pub mod asmr {
         /// Select or clear every audio file in the open work.
         fn select_all(&mut self, selected: bool) -> Result<(), CommandError>;
         /// Start download, translation and packaging on the PC.
-        fn create_job(
+        fn create_job(&mut self, work_id: String, selected_only: bool) -> Result<(), CommandError>;
+        /// Ask to download a finished ZIP. iOS asks for a network policy
+        /// first; other platforms start immediately.
+        fn request_download(&mut self, job_id: String) -> Result<(), CommandError>;
+        /// Download the finished ZIP with the chosen network policy, import
+        /// its audio into Enji's local library and generate bilingual LRC.
+        fn download_artifact(
             &mut self,
-            work_id: String,
-            selected_only: bool,
+            job_id: String,
+            allow_cellular: bool,
         ) -> Result<(), CommandError>;
-        /// Download the finished ZIP to the phone, import its audio into
-        /// Enji's local library and generate bilingual LRC from SRT files.
-        fn download_artifact(&mut self, job_id: String) -> Result<(), CommandError>;
+        /// Dismiss the network choice without starting a download.
+        fn cancel_download_choice(&mut self) -> Result<(), CommandError>;
+        /// Retry only the local import of an already downloaded, valid ZIP.
+        fn retry_download_import(&mut self) -> Result<(), CommandError>;
         /// Store a phone-picked image as the ASMR page wallpaper.
         fn set_wallpaper(&mut self, file: MediaSource) -> Result<(), CommandError>;
         /// Remove the custom ASMR wallpaper.
