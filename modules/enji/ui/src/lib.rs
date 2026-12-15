@@ -683,7 +683,7 @@ pub fn local_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                             }
                         }
                     }
-                    if !app.local_albums.is_empty() {
+                    if app.has_local {
                         Column(gap: 10, padding_x: 8, padding_y: 8) {
                             Text(content: tr! { "zh-Hans" => "专辑", "en" => "Albums" }, style: title3, bold: true)
                             Flow(gap: 14) {
