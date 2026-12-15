@@ -119,7 +119,7 @@ struct ApiErrorReply {
     error: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 struct BaiduCredential {
     token: String,
     expires_at: u64,
