@@ -2052,7 +2052,7 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
     let _ = ios_background::remove(transfer);
     Ok((
         audio_count,
-        format!("已导入 {audio_count} 个音频、{lyric_count} 份双语歌词到本地音乐库"),
+        format!("已导入 {audio_count} 个音频、{lyric_count} 份同名双语歌词到本地音乐库"),
     ))
 }
 

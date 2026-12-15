@@ -8,15 +8,18 @@
 //! are known by their URLs and read through `bern::files`: `file:` URLs,
 //! and on Android the documents of a folder from the system's picker.
 
-use crate::{audio::loudness::{self, Info}, lyrics, store};
+use crate::{
+    audio::loudness::{self, Info},
+    lyrics, store,
+};
+use bern::{files::Entry, media::MediaSource};
 use enji_kit::{
     convert,
     copies::{name_key, near},
 };
-use bern::{files::Entry, media::MediaSource};
 use enji_protocol::enji::Song;
 use lofty::{file::AudioFile as _, prelude::*};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
@@ -39,7 +42,9 @@ const LIBRARY_VERSION: u64 = 3;
 const TEXT_REPAIR_VERSION: u64 = 2;
 
 /// The kinds of files read as music.
-const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac"];
+const KINDS: &[&str] = &[
+    "mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac",
+];
 
 /// Minimum file size (bytes) and duration (seconds) kept during automatic
 /// whole-device / home-directory scans; filters out notifications, voice clips
@@ -163,7 +168,9 @@ struct ScannedLoudness {
 impl Track {
     /// Scan snapshot, not a substitute for validating the file being played.
     pub fn loudness(&self) -> (Option<String>, Option<Info>) {
-        self.loudness.as_ref().map_or((None, None), |s| (s.key.clone(), s.tag))
+        self.loudness
+            .as_ref()
+            .map_or((None, None), |s| (s.key.clone(), s.tag))
     }
 }
 
@@ -191,7 +198,11 @@ impl Folder {
     /// The folder at `url`, by the name the system gives it.
     pub fn new(url: String) -> Self {
         let name = bern::files::name(&url).unwrap_or_default();
-        Self { url, name, auto_scan: false }
+        Self {
+            url,
+            name,
+            auto_scan: false,
+        }
     }
 
     /// An automatic whole-device / home-directory scan root at `url`.
@@ -200,13 +211,19 @@ impl Folder {
             .filter(|s| !s.is_empty())
             .or_else(|| bern::files::name(&url))
             .unwrap_or_default();
-        Self { url, name, auto_scan: true }
+        Self {
+            url,
+            name,
+            auto_scan: true,
+        }
     }
 
     /// Where it is on this device, for a local folder; empty for one the
     /// system holds, such as a folder from Android's picker.
     pub fn place(&self) -> String {
-        bern::files::file_path(&self.url).map(|path| path.display().to_string()).unwrap_or_default()
+        bern::files::file_path(&self.url)
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -245,7 +262,12 @@ pub fn auto_scan_roots() -> Vec<Folder> {
         }
         roots
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos"
+    )))]
     {
         let mut roots = Vec::new();
         let home = dirs::home_dir().filter(|path| path.is_dir());
@@ -256,7 +278,10 @@ pub fn auto_scan_roots() -> Vec<Folder> {
             }
         };
         // Prioritize Music / Downloads if the user relocated them outside home_dir.
-        for extra in [dirs::audio_dir(), dirs::download_dir()].into_iter().flatten() {
+        for extra in [dirs::audio_dir(), dirs::download_dir()]
+            .into_iter()
+            .flatten()
+        {
             if extra.is_dir() && home.as_ref().is_none_or(|h| !extra.starts_with(h)) {
                 push_path(extra);
             }
@@ -346,10 +371,15 @@ impl Library {
             let path = Path::new(path);
             let folder = folders
                 .iter()
-                .find(|folder| bern::files::file_path(&folder.url).is_some_and(|dir| path.starts_with(dir)))
+                .find(|folder| {
+                    bern::files::file_path(&folder.url).is_some_and(|dir| path.starts_with(dir))
+                })
                 .map(|folder| folder.url.clone())
                 .unwrap_or_default();
-            let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
             (file_url(path), name, folder)
         };
         Self {
@@ -359,7 +389,9 @@ impl Library {
                     all.iter()
                         .map(|one| {
                             let (url, name, folder) = match one["url"].as_str() {
-                                Some(url) => (url.to_string(), text(one, "name"), text(one, "folder")),
+                                Some(url) => {
+                                    (url.to_string(), text(one, "name"), text(one, "folder"))
+                                }
                                 None => by_path(&text(one, "path")),
                             };
                             (one, url, name, folder)
@@ -369,18 +401,26 @@ impl Library {
                             let artists = text(one, "artists");
                             let album = text(one, "album");
                             let reread = version < TEXT_REPAIR_VERSION
-                                && [&title, &artists, &album].iter().any(|s| has_latin1_supplement(s));
+                                && [&title, &artists, &album]
+                                    .iter()
+                                    .any(|s| has_latin1_supplement(s));
                             Track {
                                 url,
                                 name,
                                 folder,
-                                lyrics: one["lyrics"].as_str().filter(|url| !url.is_empty()).map(str::to_string),
+                                lyrics: one["lyrics"]
+                                    .as_str()
+                                    .filter(|url| !url.is_empty())
+                                    .map(str::to_string),
                                 hash: text(one, "hash"),
                                 title,
                                 artists,
                                 album,
                                 seconds: one["seconds"].as_f64().unwrap_or(0.0),
-                                cover: one["cover"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from),
+                                cover: one["cover"]
+                                    .as_str()
+                                    .filter(|path| !path.is_empty())
+                                    .map(PathBuf::from),
                                 online_cover: text(one, "online_cover"),
                                 netease_id: one["netease_id"].as_i64().unwrap_or(0),
                                 netease_album: one["netease_album"].as_i64().unwrap_or(0),
@@ -390,15 +430,29 @@ impl Library {
                                 modified: one["modified"].as_i64().unwrap_or(0),
                                 added: one["added"].as_i64().unwrap_or(0),
                                 reread,
-                                loudness: one["loudness"].as_object().map(|snapshot| ScannedLoudness {
-                                    key: snapshot.get("key").and_then(Value::as_str).filter(|k| {
-                                        k.strip_prefix("local-v1:").is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
-                                    }).map(str::to_owned),
-                                    tag: snapshot.get("tag").and_then(Info::from_json).filter(|info| info.source() == "replaygain"),
+                                loudness: one["loudness"].as_object().map(|snapshot| {
+                                    ScannedLoudness {
+                                        key: snapshot
+                                            .get("key")
+                                            .and_then(Value::as_str)
+                                            .filter(|k| {
+                                                k.strip_prefix("local-v1:").is_some_and(|hex| {
+                                                    hex.len() == 40
+                                                        && hex
+                                                            .bytes()
+                                                            .all(|c| c.is_ascii_hexdigit())
+                                                })
+                                            })
+                                            .map(str::to_owned),
+                                        tag: snapshot
+                                            .get("tag")
+                                            .and_then(Info::from_json)
+                                            .filter(|info| info.source() == "replaygain"),
+                                    }
                                 }),
                             }
                         })
-                    .collect()
+                        .collect()
                 })
                 .unwrap_or_default(),
             folders,
@@ -479,22 +533,48 @@ impl Library {
         for folder in self.folders.iter().filter(|folder| folder.auto_scan) {
             walk(folder, &mut found, &mut seen);
         }
-        let known: HashMap<&str, &Track> = self.tracks.iter().map(|track| (track.url.as_str(), track)).collect();
+        let known: HashMap<&str, &Track> = self
+            .tracks
+            .iter()
+            .map(|track| (track.url.as_str(), track))
+            .collect();
         // Each file as it was, or the files to read: their places, times
         // and what was known of them.
         let mut tracks: Vec<Option<Track>> = vec![None; found.len()];
         let mut wanted = Vec::new();
         for (place, file) in found.iter().enumerate() {
-            let modified = file.entry.modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as i64);
+            let modified = file
+                .entry
+                .modified
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_millis() as i64);
             let known = known.get(file.entry.url.as_str()).copied();
             // A cover kept full size, from before covers were kept small,
             // is read again.
-            let small = |track: &Track| track.cover.as_ref().is_none_or(|cover| cover.starts_with(thumbs_dir()));
+            let small = |track: &Track| {
+                track
+                    .cover
+                    .as_ref()
+                    .is_none_or(|cover| cover.starts_with(thumbs_dir()))
+            };
             match known {
-                Some(track) if !track.reread && track.size == file.entry.size && track.modified == modified && small(track)
-                    && track.loudness.as_ref().is_some_and(|s| s.key == file_version(&file.entry.url, file.entry.size)) => {
-                    if !file.auto_filter || !(track.seconds > 0.0 && track.seconds < AUTO_SCAN_MIN_SECONDS) {
-                        tracks[place] = Some(Track { folder: file.folder.clone(), lyrics: file.lyrics.clone(), ..track.clone() });
+                Some(track)
+                    if !track.reread
+                        && track.size == file.entry.size
+                        && track.modified == modified
+                        && small(track)
+                        && track.loudness.as_ref().is_some_and(|s| {
+                            s.key == file_version(&file.entry.url, file.entry.size)
+                        }) =>
+                {
+                    if !file.auto_filter
+                        || !(track.seconds > 0.0 && track.seconds < AUTO_SCAN_MIN_SECONDS)
+                    {
+                        tracks[place] = Some(Track {
+                            folder: file.folder.clone(),
+                            lyrics: file.lyrics.clone(),
+                            ..track.clone()
+                        });
                     }
                 }
                 _ => wanted.push((place, modified, known)),
@@ -504,12 +584,16 @@ impl Library {
         if total > 0 {
             let next = AtomicUsize::new(0);
             let (send, receive) = mpsc::channel();
-            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+            let threads = std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .clamp(1, 8);
             std::thread::scope(|scope| {
                 for _ in 0..threads {
                     let (next, send, wanted, found) = (&next, send.clone(), &wanted, &found);
                     scope.spawn(move || {
-                        while let Some(&(place, modified, known)) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        while let Some(&(place, modified, known)) =
+                            wanted.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
                             // A new file is newer than the ones after it,
                             // so the newest-first library lists them in order.
                             let added = known.map_or(now - place as i64, |track| track.added);
@@ -521,7 +605,9 @@ impl Library {
                                 track.netease_id = known.netease_id;
                                 track.netease_album = known.netease_album;
                                 track.netease_artist = known.netease_artist;
-                                let changed = known.title != track.title || known.artists != track.artists || known.album != track.album;
+                                let changed = known.title != track.title
+                                    || known.artists != track.artists
+                                    || known.album != track.album;
                                 if !(known.matched == "none" && changed) {
                                     track.matched = known.matched.clone();
                                 }
@@ -560,12 +646,19 @@ impl Library {
 /// The small covers no song of `library` uses any more removed, and the
 /// full-size ones kept before covers were kept small.
 pub fn tidy_covers(library: &Library) {
-    let used: HashSet<&Path> = library.tracks.iter().filter_map(|track| track.cover.as_deref()).collect();
+    let used: HashSet<&Path> = library
+        .tracks
+        .iter()
+        .filter_map(|track| track.cover.as_deref())
+        .collect();
     for dir in [covers_dir(), thumbs_dir()] {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !used.contains(path.as_path()) {
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !used.contains(path.as_path())
+            {
                 let _ = fs::remove_file(path);
             }
         }
@@ -577,8 +670,46 @@ struct Found {
     entry: Entry,
     folder: String,
     lyrics: Option<String>,
+    /// The work's `cover`/`folder` image beside the audio or in an enclosing
+    /// work folder. A packaged ASMR job keeps one at its root and may retain
+    /// the source's subfolders, so this is preferred over an older embedded
+    /// picture when the local library shows the track.
+    cover_file: Option<String>,
     /// True when discovered via an auto-scan root outside Enji's downloads dir.
     auto_filter: bool,
+}
+
+/// The nearest explicitly named cover for an audio file. Ordinary pictures
+/// in a music folder are deliberately ignored: they may be booklets or scans,
+/// whereas `cover`, `folder`, and `front` have the conventional meaning.
+fn companion_cover(path: &str, entries: &[Entry]) -> Option<String> {
+    let mut directory = path;
+    loop {
+        let slash = directory.rfind(['/', '\\']);
+        directory = slash.map_or("", |index| &directory[..index]);
+        let cover = entries.iter().find(|entry| {
+            !entry.folder
+                && path_directory(&entry.path) == directory
+                && matches!(
+                    without_extension(&entry.name).to_lowercase().as_str(),
+                    "cover" | "folder" | "front"
+                )
+                && matches!(
+                    extension(&entry.name).as_str(),
+                    "jpg" | "jpeg" | "png" | "webp"
+                )
+        });
+        if let Some(cover) = cover {
+            return Some(cover.url.clone());
+        }
+        if directory.is_empty() {
+            return None;
+        }
+    }
+}
+
+fn path_directory(path: &str) -> &str {
+    path.rfind(['/', '\\']).map_or("", |index| &path[..index])
 }
 
 /// Priority bucket for auto-scanned entries so common music/download folders
@@ -603,7 +734,10 @@ fn walk(folder: &Folder, found: &mut Vec<Found>, seen: &mut HashSet<String>) {
         if entry.name.starts_with('.') {
             return false;
         }
-        if auto_scan && entry.folder && is_noise_dir(&entry.name, &entry.path, cfg!(target_os = "android")) {
+        if auto_scan
+            && entry.folder
+            && is_noise_dir(&entry.name, &entry.path, cfg!(target_os = "android"))
+        {
             return false;
         }
         true
@@ -611,7 +745,11 @@ fn walk(folder: &Folder, found: &mut Vec<Found>, seen: &mut HashSet<String>) {
         return;
     };
     if auto_scan {
-        entries.sort_by(|a, b| auto_scan_priority(&a.path).cmp(&auto_scan_priority(&b.path)).then_with(|| a.path.cmp(&b.path)));
+        entries.sort_by(|a, b| {
+            auto_scan_priority(&a.path)
+                .cmp(&auto_scan_priority(&b.path))
+                .then_with(|| a.path.cmp(&b.path))
+        });
     } else {
         entries.sort_by(|a, b| a.path.cmp(&b.path));
     }
@@ -628,7 +766,10 @@ fn walk(folder: &Folder, found: &mut Vec<Found>, seen: &mut HashSet<String>) {
             }
             if seen.insert(entry.url.clone()) {
                 found.push(Found {
-                    lyrics: lyrics.get(without_extension(&entry.path)).map(|url| url.to_string()),
+                    lyrics: lyrics
+                        .get(without_extension(&entry.path))
+                        .map(|url| url.to_string()),
+                    cover_file: companion_cover(&entry.path, &entries),
                     entry: entry.clone(),
                     folder: folder.url.clone(),
                     auto_filter,
@@ -659,7 +800,12 @@ fn without_extension(path: &str) -> &str {
 fn hash(file: impl Read) -> Option<String> {
     let mut start = Vec::with_capacity(10 * 1024);
     file.take(10 * 1024).read_to_end(&mut start).ok()?;
-    Some(Sha1::digest(&start).iter().map(|byte| format!("{byte:02x}")).collect())
+    Some(
+        Sha1::digest(&start)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 fn has_latin1_supplement(text: &str) -> bool {
@@ -706,7 +852,9 @@ fn repair_latin1_bytes(bytes: &[u8]) -> Option<String> {
     // accidental 2-byte Latin/Cyrillic sequences that collide with GBK bytes (e.g. "魔").
     if let Ok(utf8) = std::str::from_utf8(bytes)
         && utf8.chars().any(is_cjk_or_kana_or_hangul)
-        && utf8.chars().all(|c| c.is_ascii() || !('\u{0080}'..'\u{0800}').contains(&c))
+        && utf8
+            .chars()
+            .all(|c| c.is_ascii() || !('\u{0080}'..'\u{0800}').contains(&c))
     {
         return Some(utf8.to_string());
     }
@@ -763,7 +911,12 @@ fn has_gbk_high_pair(bytes: &[u8]) -> bool {
 }
 
 fn repair_id3v1(tag: &mut lofty::id3::v1::Id3v1Tag) {
-    for field in [&mut tag.title, &mut tag.artist, &mut tag.album, &mut tag.comment] {
+    for field in [
+        &mut tag.title,
+        &mut tag.artist,
+        &mut tag.album,
+        &mut tag.comment,
+    ] {
         if let Some(text) = field.as_mut()
             && let Some(fixed) = repair_latin1(text)
         {
@@ -818,12 +971,18 @@ fn repair_id3v2(tag: &mut lofty::id3::v2::Id3v2Tag) {
 
 fn decode_lrc_bytes(bytes: &[u8]) -> String {
     if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
-        return encoding.decode_without_bom_handling(&bytes[bom_len..]).0.into_owned();
+        return encoding
+            .decode_without_bom_handling(&bytes[bom_len..])
+            .0
+            .into_owned();
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
     }
-    encoding_rs::GB18030.decode_without_bom_handling(bytes).0.into_owned()
+    encoding_rs::GB18030
+        .decode_without_bom_handling(bytes)
+        .0
+        .into_owned()
 }
 
 fn ordered_tags(file: &lofty::file::TaggedFile) -> Vec<&lofty::tag::Tag> {
@@ -857,20 +1016,32 @@ pub fn open_audio(url: &str) -> io::Result<AudioFile> {
     if let Some(path) = bern::files::file_path(url) {
         let file = fs::File::open(path)?;
         let meta = file.metadata()?;
-        if meta.is_dir() { return Err(io::ErrorKind::IsADirectory.into()); }
-        Ok(AudioFile { reader: AudioReader::Native(file), len: meta.len() })
+        if meta.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        Ok(AudioFile {
+            reader: AudioReader::Native(file),
+            len: meta.len(),
+        })
     } else {
         let file = bern::files::open(url).map_err(|e| io::Error::other(e.message))?;
         let len = file.len();
-        Ok(AudioFile { reader: AudioReader::Provider(file), len })
+        Ok(AudioFile {
+            reader: AudioReader::Provider(file),
+            len,
+        })
     }
 }
 
 impl AudioFile {
-    pub fn len(&self) -> u64 { self.len }
+    pub fn len(&self) -> u64 {
+        self.len
+    }
 
     fn revision(&self, url: &str) -> Option<String> {
-        let AudioReader::Native(file) = &self.reader else { return None };
+        let AudioReader::Native(file) = &self.reader else {
+            return None;
+        };
         metadata_key(url, self.len, &file.metadata().ok()?, Some(file))
     }
 
@@ -883,13 +1054,19 @@ impl AudioFile {
 
 impl Read for AudioFile {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        match &mut self.reader { AudioReader::Native(f) => f.read(out), AudioReader::Provider(f) => f.read(out) }
+        match &mut self.reader {
+            AudioReader::Native(f) => f.read(out),
+            AudioReader::Provider(f) => f.read(out),
+        }
     }
 }
 
 impl Seek for AudioFile {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        match &mut self.reader { AudioReader::Native(f) => f.seek(pos), AudioReader::Provider(f) => f.seek(pos) }
+        match &mut self.reader {
+            AudioReader::Native(f) => f.seek(pos),
+            AudioReader::Provider(f) => f.seek(pos),
+        }
     }
 }
 
@@ -902,25 +1079,52 @@ fn file_version(url: &str, len: u64) -> Option<String> {
         metadata_key(url, len, &file.metadata().ok()?, Some(&file))
     }
     #[cfg(not(windows))]
-    { metadata_key(url, len, &fs::metadata(path).ok()?, None) }
+    {
+        metadata_key(url, len, &fs::metadata(path).ok()?, None)
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn metadata_key(_: &str, _: u64, _: &fs::Metadata, _: Option<&fs::File>) -> Option<String> { None }
+fn metadata_key(_: &str, _: u64, _: &fs::Metadata, _: Option<&fs::File>) -> Option<String> {
+    None
+}
 
 #[cfg(any(unix, windows))]
-fn metadata_key(url: &str, len: u64, meta: &fs::Metadata, _file: Option<&fs::File>) -> Option<String> {
-    if !meta.is_file() || len == 0 || meta.len() != len { return None; }
-    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+fn metadata_key(
+    url: &str,
+    len: u64,
+    meta: &fs::Metadata,
+    _file: Option<&fs::File>,
+) -> Option<String> {
+    if !meta.is_file() || len == 0 || meta.len() != len {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     #[cfg(unix)]
     let id = {
         use std::os::unix::fs::MetadataExt;
-        if meta.ino() == 0 || (meta.ctime() == 0 && meta.ctime_nsec() == 0) { return None; }
-        format!("{}:{}:{}:{}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        if meta.ino() == 0 || (meta.ctime() == 0 && meta.ctime_nsec() == 0) {
+            return None;
+        }
+        format!(
+            "{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
     };
     #[cfg(windows)]
     let id = windows_revision(_file?)?;
-    Some(format!("local-v1:{}", loudness::hex_digest(format!("{url}\0{len}:{mtime}:{id}").as_bytes())))
+    Some(format!(
+        "local-v1:{}",
+        loudness::hex_digest(format!("{url}\0{len}:{mtime}:{id}").as_bytes())
+    ))
 }
 
 /// Creation time alone is not identity: NTFS name tunneling may preserve it
@@ -937,12 +1141,31 @@ fn windows_revision(file: &fs::File) -> Option<String> {
     // SAFETY: both buffers have the requested information class, correct size,
     // and outlive the synchronous call. The borrowed file keeps its handle open.
     unsafe {
-        if GetFileInformationByHandleEx(handle, FileIdInfo, (&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32) == 0
-            || GetFileInformationByHandleEx(handle, FileBasicInfo, (&raw mut times).cast(), size_of::<FILE_BASIC_INFO>() as u32) == 0
-        { return None; }
+        if GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) == 0
+            || GetFileInformationByHandleEx(
+                handle,
+                FileBasicInfo,
+                (&raw mut times).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            ) == 0
+        {
+            return None;
+        }
     }
-    if id.FileId.Identifier == [0; 16] || times.ChangeTime == 0 { return None; }
-    Some(format!("{}:{:032x}:{}", id.VolumeSerialNumber, u128::from_le_bytes(id.FileId.Identifier), times.ChangeTime))
+    if id.FileId.Identifier == [0; 16] || times.ChangeTime == 0 {
+        return None;
+    }
+    Some(format!(
+        "{}:{:032x}:{}",
+        id.VolumeSerialNumber,
+        u128::from_le_bytes(id.FileId.Identifier),
+        times.ChangeTime
+    ))
 }
 
 fn track_gain(tags: &[&lofty::tag::Tag]) -> Option<Info> {
@@ -951,7 +1174,9 @@ fn track_gain(tags: &[&lofty::tag::Tag]) -> Option<Info> {
     tags.iter().find_map(|tag| {
         let mut gains = tag.get_strings(ItemKey::ReplayGainTrackGain);
         let gain = gains.next()?;
-        if !gains.all(|s| s.trim().eq_ignore_ascii_case(gain.trim())) { return None; }
+        if !gains.all(|s| s.trim().eq_ignore_ascii_case(gain.trim())) {
+            return None;
+        }
         let mut peaks = tag.get_strings(ItemKey::ReplayGainTrackPeak);
         let peak = peaks.next().filter(|p| peaks.all(|s| s.trim() == p.trim()));
         Info::replaygain(gain, peak)
@@ -967,8 +1192,12 @@ struct TagBudget<'a> {
 }
 impl Read for TagBudget<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() { return Ok(0); }
-        if self.left == 0 { return Err(io::Error::other("loudness tag byte budget")); }
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.left == 0 {
+            return Err(io::Error::other("loudness tag byte budget"));
+        }
         let limit = out.len().min(self.left);
         let read = self.file.read(&mut out[..limit])?;
         self.left -= read;
@@ -976,7 +1205,9 @@ impl Read for TagBudget<'_> {
     }
 }
 impl Seek for TagBudget<'_> {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> { self.file.seek(pos) }
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
 }
 
 /// On the producer's local I/O thread, before Ready, with the very file that
@@ -985,36 +1216,59 @@ impl Seek for TagBudget<'_> {
 /// untouched. If a previously seekable provider fails to restore its cursor,
 /// return an error instead of playing/measuring the remainder as a whole file.
 pub fn opened_loudness(
-    track: Option<&Track>, url: &str, name: &str, file: &mut AudioFile,
+    track: Option<&Track>,
+    url: &str,
+    name: &str,
+    file: &mut AudioFile,
 ) -> io::Result<(Option<String>, Option<Info>)> {
     let key = file.revision(url);
-    if key.is_some() && let Some(track) = track.filter(|t| t.url == url && t.size == file.len()) {
+    if key.is_some()
+        && let Some(track) = track.filter(|t| t.url == url && t.size == file.len())
+    {
         let snapshot = track.loudness();
-        if snapshot.0 == key { return Ok(snapshot); }
+        if snapshot.0 == key {
+            return Ok(snapshot);
+        }
     }
-    let Ok(original) = file.stream_position() else { return Ok((key, None)); };
+    let Ok(original) = file.stream_position() else {
+        return Ok((key, None));
+    };
     let restore = |file: &mut AudioFile| -> io::Result<()> {
-        if file.seek(SeekFrom::Start(original))? != original { return Err(io::Error::other("source did not restore its position")); }
+        if file.seek(SeekFrom::Start(original))? != original {
+            return Err(io::Error::other("source did not restore its position"));
+        }
         Ok(())
     };
     match file.seek(SeekFrom::Start(0)) {
         Ok(0) => {}
         Err(_) => return Ok((key, None)), // no bytes consumed from a non-seekable source
-        Ok(_) => { restore(file)?; return Ok((key, None)); }
+        Ok(_) => {
+            restore(file)?;
+            return Ok((key, None));
+        }
     }
     let tag = {
         use lofty::{config::ParseOptions, file::FileType, probe::Probe};
-        let reader = BufReader::new(TagBudget { file, left: 512 * 1024 });
-        let options = ParseOptions::default().read_properties(false).read_cover_art(false);
+        let reader = BufReader::new(TagBudget {
+            file,
+            left: 512 * 1024,
+        });
+        let options = ParseOptions::default()
+            .read_properties(false)
+            .read_cover_art(false);
         let probe = Probe::new(reader).options(options);
         let probe = match FileType::from_ext(extension(name)) {
             Some(kind) => Some(probe.set_file_type(kind)),
             None => probe.guess_file_type().ok(),
         };
-        probe.and_then(|probe| probe.read().ok()).and_then(|tags| track_gain(&ordered_tags(&tags)))
+        probe
+            .and_then(|probe| probe.read().ok())
+            .and_then(|tags| track_gain(&ordered_tags(&tags)))
     };
     restore(file)?;
-    if !file.revision_matches(url, key.as_deref()) { return Ok((None, None)); }
+    if !file.revision_matches(url, key.as_deref()) {
+        return Ok((None, None));
+    }
     Ok((key, tag))
 }
 
@@ -1103,7 +1357,10 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
             }
             file.into()
         }
-        _ => lofty::probe::Probe::new(reader).set_file_type(kind).read().ok()?,
+        _ => lofty::probe::Probe::new(reader)
+            .set_file_type(kind)
+            .read()
+            .ok()?,
     };
     Some(tagged)
 }
@@ -1135,9 +1392,16 @@ fn read(found: &Found, modified: i64, added: i64) -> Option<Track> {
         modified,
         added,
         reread: false,
-        loudness: Some(ScannedLoudness { key: key.clone(), tag: None }),
+        loudness: Some(ScannedLoudness {
+            key: key.clone(),
+            tag: None,
+        }),
     };
-    let Some(tagged) = file.seek(SeekFrom::Start(0)).ok().and_then(|_| tagged(&mut file, &track.name)) else {
+    let Some(tagged) = file
+        .seek(SeekFrom::Start(0))
+        .ok()
+        .and_then(|_| tagged(&mut file, &track.name))
+    else {
         return Some(track);
     };
     track.seconds = tagged.properties().duration().as_secs_f64();
@@ -1145,19 +1409,43 @@ fn read(found: &Found, modified: i64, added: i64) -> Option<Track> {
         return None;
     }
     let tags = ordered_tags(&tagged);
-    track.loudness = file.revision_matches(&track.url, key.as_deref()).then(|| ScannedLoudness { key, tag: track_gain(&tags) });
-    if let Some(title) = tags.iter().find_map(|tag| tag.title().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())) {
+    track.loudness = file
+        .revision_matches(&track.url, key.as_deref())
+        .then(|| ScannedLoudness {
+            key,
+            tag: track_gain(&tags),
+        });
+    if let Some(title) = tags.iter().find_map(|tag| {
+        tag.title()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    }) {
         track.title = title;
     }
     track.artists = tags
         .iter()
-        .find_map(|tag| tag.artist().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()))
+        .find_map(|tag| {
+            tag.artist()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+        })
         .unwrap_or_default();
     track.album = tags
         .iter()
-        .find_map(|tag| tag.album().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()))
+        .find_map(|tag| {
+            tag.album()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+        })
         .unwrap_or_default();
-    if let Some(picture) = tags.iter().find_map(|tag| tag.pictures().first()) {
+    let companion_cover = found
+        .cover_file
+        .as_deref()
+        .and_then(bern::files::file_path)
+        .and_then(|path| fs::read(path).ok());
+    if let Some(data) = companion_cover {
+        track.cover = thumbnail(&data);
+    } else if let Some(picture) = tags.iter().find_map(|tag| tag.pictures().first()) {
         track.cover = thumbnail(picture.data());
     }
     Some(track)
@@ -1166,7 +1454,11 @@ fn read(found: &Found, modified: i64, added: i64) -> Option<Track> {
 /// A name for a picture: the SHA-1 of its bytes, so a picture many files
 /// carry, as an album's, is kept once.
 fn picture_key(data: &[u8]) -> String {
-    Sha1::digest(data).iter().take(12).map(|byte| format!("{byte:02x}")).collect()
+    Sha1::digest(data)
+        .iter()
+        .take(12)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The small cover lists show for a picture, written once: its longer side
@@ -1181,10 +1473,13 @@ fn thumbnail(data: &[u8]) -> Option<PathBuf> {
     fs::create_dir_all(thumbs_dir()).ok()?;
     // Written aside and moved in, so a thread reading the same picture
     // never finds half a file.
-    let partial = path.with_extension(format!("{:?}.part", std::thread::current().id()).replace(['(', ')'], ""));
+    let partial = path
+        .with_extension(format!("{:?}.part", std::thread::current().id()).replace(['(', ')'], ""));
     let written = fs::File::create(&partial).ok().and_then(|file| {
         let mut out = BufWriter::new(file);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small).ok()
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&small)
+            .ok()
     });
     if written.is_none() || fs::rename(&partial, &path).is_err() {
         let _ = fs::remove_file(&partial);
@@ -1220,7 +1515,10 @@ pub fn format(url: &str, name: &str) -> String {
         FileType::WavPack => "WavPack",
         _ => "",
     };
-    let bitrate = properties.audio_bitrate().or(properties.overall_bitrate()).filter(|&kbps| kbps > 0);
+    let bitrate = properties
+        .audio_bitrate()
+        .or(properties.overall_bitrate())
+        .filter(|&kbps| kbps > 0);
     let mut parts = Vec::new();
     if !codec.is_empty() {
         parts.push(codec.to_string());
@@ -1240,7 +1538,11 @@ pub fn format(url: &str, name: &str) -> String {
 /// A sample rate in kilohertz as players write it: `44.1 kHz`, `48 kHz`.
 fn kilohertz(rate: u32) -> String {
     let khz = rate as f64 / 1000.0;
-    if khz.fract() == 0.0 { format!("{khz:.0} kHz") } else { format!("{:.1} kHz", khz) }
+    if khz.fract() == 0.0 {
+        format!("{khz:.0} kHz")
+    } else {
+        format!("{:.1} kHz", khz)
+    }
 }
 
 /// The full picture a file carries, written out the first time its song
@@ -1266,16 +1568,24 @@ pub fn artwork(url: &str, name: &str) -> Option<PathBuf> {
 pub fn lyrics(url: &str, name: &str, beside: Option<&str>) -> Vec<lyrics::Line> {
     let beside = beside.and_then(|beside| {
         let mut bytes = Vec::new();
-        bern::files::open(beside).ok()?.read_to_end(&mut bytes).ok()?;
+        bern::files::open(beside)
+            .ok()?
+            .read_to_end(&mut bytes)
+            .ok()?;
         Some(lyrics::parse(&decode_lrc_bytes(&bytes), ""))
     });
     if let Some(lines) = beside.filter(|lines| !lines.is_empty()) {
         return lines;
     }
-    let Some(file) = tags_of(url, name) else { return Vec::new() };
+    let Some(file) = tags_of(url, name) else {
+        return Vec::new();
+    };
     ordered_tags(&file)
         .into_iter()
-        .find_map(|tag| tag.get_string(ItemKey::Lyrics).or_else(|| tag.get_string(ItemKey::UnsyncLyrics)))
+        .find_map(|tag| {
+            tag.get_string(ItemKey::Lyrics)
+                .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
+        })
         .map(|text| lyrics::parse(text, ""))
         .unwrap_or_default()
 }
@@ -1305,7 +1615,11 @@ pub fn song(track: &Track, index: usize) -> Song {
         (None, true) => MediaSource::new(""),
     };
     Song {
-        id: if track.netease_id > 0 { track.netease_id } else { id(&track.hash) },
+        id: if track.netease_id > 0 {
+            track.netease_id
+        } else {
+            id(&track.hash)
+        },
         index: index as i64,
         rank: index as i64 + 1,
         name: track.title.clone(),
@@ -1360,7 +1674,8 @@ pub fn library_songs(tracks: &[Track]) -> Vec<Song> {
             // so told apart by their ids.
             by_name.get(&key)?.iter().copied().find(|&place| {
                 let other = kept[place];
-                !(track.netease_id > 0 && other.netease_id > 0) && near(track.seconds, other.seconds)
+                !(track.netease_id > 0 && other.netease_id > 0)
+                    && near(track.seconds, other.seconds)
             })
         });
         match same {
@@ -1382,7 +1697,10 @@ pub fn library_songs(tracks: &[Track]) -> Vec<Song> {
             }
         }
     }
-    kept.iter().enumerate().map(|(i, track)| song(track, i)).collect()
+    kept.iter()
+        .enumerate()
+        .map(|(i, track)| song(track, i))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1452,7 +1770,11 @@ mod tests {
             fs::write(folder.join(name), vec![byte; 64]).unwrap();
         }
         fs::write(folder.join("sub/04.LRC"), "[00:01.00]第一行").unwrap();
-        let library = Library { folders: vec![Folder::new(file_url(&folder))], tracks: Vec::new(), default_music_seeded: false };
+        let library = Library {
+            folders: vec![Folder::new(file_url(&folder))],
+            tracks: Vec::new(),
+            default_music_seeded: false,
+        };
         let reported = std::sync::Mutex::new((0, 0));
         let scanned = library.scan(1000, |tracks, done, total| {
             let mut seen = reported.lock().unwrap();
@@ -1460,16 +1782,30 @@ mod tests {
             assert_eq!(total, 4);
         });
         assert_eq!(*reported.lock().unwrap(), (4, 4));
-        let titles: Vec<&str> = scanned.tracks.iter().map(|track| track.title.as_str()).collect();
+        let titles: Vec<&str> = scanned
+            .tracks
+            .iter()
+            .map(|track| track.title.as_str())
+            .collect();
         assert_eq!(titles, ["01", "02", "03", "04"]);
         let added: Vec<i64> = scanned.tracks.iter().map(|track| track.added).collect();
         assert_eq!(added, [1000, 999, 998, 997]);
         let fourth = &scanned.tracks[3];
-        assert_eq!(bern::files::file_path(&fourth.url), Some(folder.join("sub/04.mp3")));
-        assert_eq!((fourth.name.as_str(), fourth.folder.as_str()), ("04.mp3", library.folders[0].url.as_str()));
+        assert_eq!(
+            bern::files::file_path(&fourth.url),
+            Some(folder.join("sub/04.mp3"))
+        );
+        assert_eq!(
+            (fourth.name.as_str(), fourth.folder.as_str()),
+            ("04.mp3", library.folders[0].url.as_str())
+        );
         let lines = lyrics(&fourth.url, &fourth.name, fourth.lyrics.as_deref());
         assert_eq!(lines.len(), 1, "the .lrc beside it is its lyrics");
-        assert!(scanned.tracks[..3].iter().all(|track| track.lyrics.is_none()));
+        assert!(
+            scanned.tracks[..3]
+                .iter()
+                .all(|track| track.lyrics.is_none())
+        );
         // Nothing changed: nothing is read again.
         let again = scanned.scan(2000, |_, _, _| panic!("an unchanged file was read again"));
         assert_eq!(again.tracks.len(), 4);
@@ -1487,18 +1823,34 @@ mod tests {
             "tracks": [{ "path": "/Music/My Songs/a b.mp3", "hash": "1", "title": "A", "size": 5, "matched": "auto", "netease_id": 7 }],
         });
         let library = Library::from_json(&kept);
-        assert_eq!(library.folders, [Folder { url: "file:///Music/My%20Songs".into(), name: "My Songs".into(), auto_scan: false }]);
-        assert_eq!(Path::new(&library.folders[0].place()), Path::new("/Music/My Songs"));
+        assert_eq!(
+            library.folders,
+            [Folder {
+                url: "file:///Music/My%20Songs".into(),
+                name: "My Songs".into(),
+                auto_scan: false
+            }]
+        );
+        assert_eq!(
+            Path::new(&library.folders[0].place()),
+            Path::new("/Music/My Songs")
+        );
         let track = &library.tracks[0];
         assert_eq!(track.url, "file:///Music/My%20Songs/a%20b.mp3");
-        assert_eq!((track.name.as_str(), track.folder.as_str()), ("a b.mp3", "file:///Music/My%20Songs"));
+        assert_eq!(
+            (track.name.as_str(), track.folder.as_str()),
+            ("a b.mp3", "file:///Music/My%20Songs")
+        );
         assert_eq!((track.netease_id, track.matched.as_str()), (7, "auto"));
     }
 
     #[test]
     fn local_ids_are_below_zero_and_urls_are_escaped() {
         assert!(id("da39a3ee5e6b4b0d3255bfef95601890afd80709") < 0);
-        assert_eq!(file_url(Path::new("/Music/a b#1.mp3")), "file:///Music/a%20b%231.mp3");
+        assert_eq!(
+            file_url(Path::new("/Music/a b#1.mp3")),
+            "file:///Music/a%20b%231.mp3"
+        );
     }
 
     fn as_latin1(bytes: &[u8]) -> String {
@@ -1567,15 +1919,25 @@ mod tests {
     fn loudness_probe_leaves_an_unseekable_document_at_its_first_byte() {
         struct Pipe(io::Cursor<Vec<u8>>);
         impl Read for Pipe {
-            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> { self.0.read(into) }
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                self.0.read(into)
+            }
         }
         impl Seek for Pipe {
-            fn seek(&mut self, _: SeekFrom) -> io::Result<u64> { Err(io::ErrorKind::NotSeekable.into()) }
+            fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+                Err(io::ErrorKind::NotSeekable.into())
+            }
         }
         let original = b"provider bytes, not a local path";
         let provider = bern::files::SourceFile::new(Pipe(io::Cursor::new(original.to_vec())), 0);
-        let mut file = AudioFile { reader: AudioReader::Provider(provider), len: 0 };
-        assert_eq!(opened_loudness(None, "content://library/4", "a.mp3", &mut file).unwrap(), (None, None));
+        let mut file = AudioFile {
+            reader: AudioReader::Provider(provider),
+            len: 0,
+        };
+        assert_eq!(
+            opened_loudness(None, "content://library/4", "a.mp3", &mut file).unwrap(),
+            (None, None)
+        );
         let mut played = Vec::new();
         file.read_to_end(&mut played).unwrap();
         assert_eq!(played.as_slice(), original);
@@ -1585,12 +1947,20 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn replaced_master_uses_its_own_tags_even_if_size_and_mtime_match() {
-        let folder = std::env::temp_dir().join(format!("enji-loudness-revision-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+        let folder = std::env::temp_dir().join(format!(
+            "enji-loudness-revision-{}-{:016x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
         fs::create_dir(&folder).unwrap();
         let path = folder.join("private-name.mp3");
         let url = file_url(&path);
         let bytes = |gain| {
-            let tags = id3v23_tag(&[id3v23_text_frame(b"TXXX", 0, format!("REPLAYGAIN_TRACK_GAIN\0-{gain}.0 dB").as_bytes())]);
+            let tags = id3v23_tag(&[id3v23_text_frame(
+                b"TXXX",
+                0,
+                format!("REPLAYGAIN_TRACK_GAIN\0-{gain}.0 dB").as_bytes(),
+            )]);
             minimal_mp3(Some(&tags), None)
         };
         let old_bytes = bytes(8);
@@ -1600,22 +1970,35 @@ mod tests {
         assert_eq!(tag.unwrap().gain_db(), -8.0);
         assert!(!key.as_deref().unwrap().contains("private-name"));
         let mut snapshot = track(&url, "same catalogue song", 180.0, 34, old.len());
-        snapshot.loudness = Some(ScannedLoudness { key: key.clone(), tag });
+        snapshot.loudness = Some(ScannedLoudness {
+            key: key.clone(),
+            tag,
+        });
         let original_mtime = fs::metadata(&path).unwrap().modified().unwrap();
         // Keep the old handle open while the path begins naming a new inode/file ID.
         fs::rename(&path, folder.join("old.mp3")).unwrap();
         let replacement = bytes(3);
         assert_eq!(replacement.len(), old_bytes.len());
         fs::write(&path, &replacement).unwrap();
-        fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(original_mtime).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
         let mut new = open_audio(&url).unwrap();
-        let (new_key, new_tag) = opened_loudness(Some(&snapshot), &url, "private-name.mp3", &mut new).unwrap();
+        let (new_key, new_tag) =
+            opened_loudness(Some(&snapshot), &url, "private-name.mp3", &mut new).unwrap();
         assert!(new_key.is_some() && new_key != key);
         assert_eq!(new_tag.unwrap().gain_db(), -3.0);
         // Even after the rename an existing handle's probe must not use the new file's tags/key.
         let mut new_snapshot = snapshot.clone();
-        new_snapshot.loudness = Some(ScannedLoudness { key: new_key.clone(), tag: new_tag });
-        let (old_key_now, old_tag) = opened_loudness(Some(&new_snapshot), &url, "private-name.mp3", &mut old).unwrap();
+        new_snapshot.loudness = Some(ScannedLoudness {
+            key: new_key.clone(),
+            tag: new_tag,
+        });
+        let (old_key_now, old_tag) =
+            opened_loudness(Some(&new_snapshot), &url, "private-name.mp3", &mut old).unwrap();
         assert_ne!(old_key_now, new_key);
         assert_eq!(old_tag.unwrap().gain_db(), -8.0);
         let mut played = Vec::new();
@@ -1624,7 +2007,12 @@ mod tests {
         assert!(new.revision_matches(&url, new_key.as_deref()));
         let next_mtime = original_mtime + Duration::from_secs(4);
         fs::write(&path, bytes(6)).unwrap();
-        fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(next_mtime).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(next_mtime)
+            .unwrap();
         assert!(!new.revision_matches(&url, new_key.as_deref()));
         drop((old, new));
         fs::remove_dir_all(folder).unwrap();
@@ -1633,10 +2021,21 @@ mod tests {
     #[test]
     fn repairs_gbk_and_utf8_in_latin1_without_corrupting_western_latin1() {
         // GBK Simplified & Traditional Chinese decoded as Latin-1
-        for sample in ["多成", "周杰伦", "01. 稻香 (Live)", "張學友", "劉德華", "雙截棍"] {
+        for sample in [
+            "多成",
+            "周杰伦",
+            "01. 稻香 (Live)",
+            "張學友",
+            "劉德華",
+            "雙截棍",
+        ] {
             let gbk = encoding_rs::GB18030.encode(sample).0;
             let mojibake = as_latin1(&gbk);
-            assert_eq!(repair_latin1(&mojibake).as_deref(), Some(sample), "failed for {sample}");
+            assert_eq!(
+                repair_latin1(&mojibake).as_deref(),
+                Some(sample),
+                "failed for {sample}"
+            );
         }
 
         // UTF-8 CJK stuffed into Latin-1
@@ -1671,7 +2070,10 @@ mod tests {
         thirty.push(encoding_rs::GB18030.encode("周").0[0]);
         assert_eq!(thirty.len(), 30);
         let expected = format!("1{}", "周".repeat(14));
-        assert_eq!(repair_latin1(&as_latin1(&thirty)).as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            repair_latin1(&as_latin1(&thirty)).as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
@@ -1679,7 +2081,10 @@ mod tests {
         let gbk = |s: &str| encoding_rs::GB18030.encode(s).0.into_owned();
 
         // 1. MP3 with ID3v1-only GBK tags
-        let v1_only = minimal_mp3(None, Some(&id3v1_tag(&gbk("稻香"), &gbk("周杰伦"), &gbk("魔杰座"))));
+        let v1_only = minimal_mp3(
+            None,
+            Some(&id3v1_tag(&gbk("稻香"), &gbk("周杰伦"), &gbk("魔杰座"))),
+        );
         let parsed = tagged(std::io::Cursor::new(v1_only), "a.mp3").unwrap();
         let tag = parsed.primary_tag().or_else(|| parsed.first_tag()).unwrap();
         assert_eq!(tag.title().as_deref(), Some("稻香"));
@@ -1692,7 +2097,10 @@ mod tests {
             id3v23_text_frame(b"TPE1", 0, &gbk("周杰伦")),
             id3v23_text_frame(b"TALB", 0, &gbk("我很忙")),
         ]);
-        let both = minimal_mp3(Some(&v2_gbk), Some(&id3v1_tag(&gbk("旧标题"), &gbk("旧歌手"), &gbk("旧专辑"))));
+        let both = minimal_mp3(
+            Some(&v2_gbk),
+            Some(&id3v1_tag(&gbk("旧标题"), &gbk("旧歌手"), &gbk("旧专辑"))),
+        );
         let parsed = tagged(std::io::Cursor::new(both), "b.mp3").unwrap();
         let tag = parsed.primary_tag().unwrap();
         assert_eq!(tag.title().as_deref(), Some("青花瓷"));
