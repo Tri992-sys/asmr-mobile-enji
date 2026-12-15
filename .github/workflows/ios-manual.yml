@@ -34,7 +34,7 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
 
       - name: Add iOS targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
       - name: Cache Bern CLI
         id: bern-cache
