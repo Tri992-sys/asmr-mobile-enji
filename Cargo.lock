@@ -11,6 +11,7 @@ dependencies = [
  "enji-kit",
  "enji-protocol",
  "futures-util",
+ "lofty",
  "reqwest",
  "serde",
  "serde_json",
@@ -110,38 +111,6 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
-
-[[package]]
-name = "asmr-core"
-version = "0.6.0"
-dependencies = [
- "asmr-protocol",
- "bern",
- "enji-kit",
- "enji-protocol",
- "futures-util",
- "lofty",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "zip",
-]
-
-[[package]]
-name = "asmr-protocol"
-version = "0.6.0"
-dependencies = [
- "bern",
-]
-
-[[package]]
-name = "asmr-ui"
-version = "0.6.0"
-dependencies = [
- "asmr-protocol",
- "bern",
-]
 
 [[package]]
 name = "async-broadcast"
