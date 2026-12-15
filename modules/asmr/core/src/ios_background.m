@@ -304,8 +304,8 @@ static BOOL ASMRLooksLikeZIP(NSURL *url) {
                                    [transfer stringByAppendingString:@".zip"]];
                     if ([manager fileExistsAtPath:file.path]) {
                         record[@"phase"] = @"completed";
-                        record[@"total"] = @([manager attributesOfItemAtPath:file.path error:nil]
-                                             [NSFileSize]);
+                        NSNumber *fileSize = [manager attributesOfItemAtPath:file.path error:nil][NSFileSize];
+                        record[@"total"] = fileSize ?: @0;
                         record[@"message"] = @"下载完成，等待导入音乐库";
                     } else if (![record[@"final"] boolValue]) {
                         record[@"phase"] = @"interrupted";
@@ -479,8 +479,8 @@ int asmr_bg_start(const char *transferText, const char *jobText, const char *url
     NSString *job = [NSString stringWithUTF8String:jobText ?: ""];
     NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:urlText ?: ""]];
     if (transfer.length == 0 || job.length == 0 ||
-        ![@"http" isEqual:url.scheme.lowercaseString] &&
-        ![@"https" isEqual:url.scheme.lowercaseString]) {
+        (![@"http" isEqual:url.scheme.lowercaseString] &&
+         ![@"https" isEqual:url.scheme.lowercaseString])) {
         ASMRSetError(error, errorLength, @"下载地址或任务编号无效");
         return 1;
     }
@@ -499,11 +499,11 @@ int asmr_bg_start(const char *transferText, const char *jobText, const char *url
         NSString *agent = [NSString stringWithUTF8String:agentText ?: ""];
         [request setValue:agent.length > 0 ? agent : @"pan.baidu.com" forHTTPHeaderField:@"User-Agent"];
         [request setValue:@"https://pan.baidu.com/" forHTTPHeaderField:@"Referer"];
+        request.allowsCellularAccess = allowCellular != 0;
+        request.allowsExpensiveNetworkAccess = allowCellular != 0;
+        request.allowsConstrainedNetworkAccess = allowCellular != 0;
         NSURLSessionDownloadTask *task = [coordinator.session downloadTaskWithRequest:request];
         task.taskDescription = ASMREncodeTaskDescription(transfer, job, allowCellular != 0);
-        task.allowsCellularAccess = allowCellular != 0;
-        task.allowsExpensiveNetworkAccess = allowCellular != 0;
-        task.allowsConstrainedNetworkAccess = allowCellular != 0;
         NSMutableDictionary *record = [@{
             @"transfer": transfer,
             @"job": job,
