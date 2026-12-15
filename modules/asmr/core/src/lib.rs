@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Deserialize)]
 struct ApiWork {
@@ -117,6 +117,30 @@ struct ApiErrorReply {
     error: String,
 }
 
+#[derive(Clone)]
+struct BaiduCredential {
+    token: String,
+    expires_at: u64,
+}
+
+#[derive(Deserialize)]
+struct BaiduFileMetaItem {
+    #[serde(default)]
+    dlink: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct BaiduFileMetaReply {
+    #[serde(default)]
+    errno: i64,
+    #[serde(default)]
+    errmsg: String,
+    #[serde(default)]
+    list: Vec<BaiduFileMetaItem>,
+}
+
 #[derive(Clone, Deserialize)]
 struct JobReply {
     id: String,
@@ -139,6 +163,12 @@ struct JobReply {
     #[serde(default)]
     baidu_url: String,
     #[serde(default)]
+    baidu_fs_id: String,
+    #[serde(default)]
+    baidu_access_token: String,
+    #[serde(default)]
+    baidu_token_expires_at: u64,
+    #[serde(default)]
     error: Option<String>,
 }
 
@@ -157,7 +187,7 @@ enum Answer {
     Connected(String, String),
     Search(Vec<Work>, String),
     Detail(String, String, Vec<CatalogNode>),
-    Jobs(Vec<Job>),
+    Jobs(Vec<Job>, Vec<(String, BaiduCredential)>),
     Created,
     Progress(i64, String),
     Imported(usize, String),
@@ -176,6 +206,7 @@ pub struct AsmrEngine {
     expanded: HashSet<String>,
     detail_cache: HashMap<String, (String, Vec<CatalogNode>)>,
     poll_scheduled: bool,
+    baidu_credentials: HashMap<String, BaiduCredential>,
 }
 
 impl Default for AsmrEngine {
@@ -220,6 +251,7 @@ impl Default for AsmrEngine {
             expanded: HashSet::new(),
             detail_cache: HashMap::new(),
             poll_scheduled: false,
+            baidu_credentials: HashMap::new(),
         }
     }
 }
@@ -392,6 +424,7 @@ impl AsmrEngine {
                 baidu_progress: item.baidu_progress.round().clamp(0.0, 100.0) as i64,
                 baidu_path: item.baidu_path,
                 baidu_url: item.baidu_url,
+                baidu_fs_id: item.baidu_fs_id,
                 error: item.error.unwrap_or_default(),
             })
             .collect()
@@ -473,7 +506,26 @@ impl AsmrEngine {
                 .await
             {
                 Ok(response) if response.status().is_success() => match response.json::<JobsReply>().await {
-                    Ok(reply) => Answer::Jobs(Self::jobs(reply.jobs)),
+                    Ok(reply) => {
+                        let credentials = reply
+                            .jobs
+                            .iter()
+                            .filter(|job| {
+                                !job.baidu_access_token.is_empty()
+                                    && job.baidu_token_expires_at > unix_now() + 60
+                            })
+                            .map(|job| {
+                                (
+                                    job.id.clone(),
+                                    BaiduCredential {
+                                        token: job.baidu_access_token.clone(),
+                                        expires_at: job.baidu_token_expires_at,
+                                    },
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        Answer::Jobs(Self::jobs(reply.jobs), credentials)
+                    }
                     Err(error) => Answer::Failed(error.to_string()),
                 },
                 Ok(response) => Answer::Failed(format!("任务列表请求失败：HTTP {}", response.status())),
@@ -509,6 +561,82 @@ fn jobs_need_poll(jobs: &[Job]) -> bool {
             "completed" | "completed_with_errors" | "failed" | "interrupted"
         ) || job.baidu_status == "uploading"
     })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+async fn fetch_baidu_download_info(
+    token: &str,
+    fs_id: &str,
+) -> Result<BaiduDownloadReply, String> {
+    let mut url = reqwest::Url::parse("https://pan.baidu.com/rest/2.0/xpan/multimedia")
+        .map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("method", "filemetas")
+        .append_pair("access_token", token)
+        .append_pair("fsids", &format!("[{fs_id}]"))
+        .append_pair("dlink", "1");
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(url)
+        .header("User-Agent", "pan.baidu.com")
+        .header("Referer", "https://pan.baidu.com/")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("百度网盘文件信息请求失败：HTTP {}", response.status()));
+    }
+    let reply = response
+        .json::<BaiduFileMetaReply>()
+        .await
+        .map_err(|e| format!("百度网盘文件信息响应异常：{e}"))?;
+    if reply.errno != 0 {
+        return Err(format!(
+            "百度网盘文件信息查询失败（{}）：{}",
+            reply.errno, reply.errmsg
+        ));
+    }
+    let item = reply
+        .list
+        .into_iter()
+        .find(|item| !item.dlink.is_empty())
+        .ok_or_else(|| "百度网盘没有返回下载地址".to_string())?;
+    Ok(BaiduDownloadReply {
+        url: item.dlink,
+        access_token: token.to_string(),
+        user_agent: "pan.baidu.com".into(),
+        size: item.size,
+    })
+}
+
+async fn resolve_baidu_via_pc(
+    request: reqwest::RequestBuilder,
+) -> Result<BaiduDownloadReply, String> {
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<ApiErrorReply>(&text)
+            .ok()
+            .map(|reply| reply.error)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| text.chars().take(200).collect());
+        return Err(format!("HTTP {status} {detail}"));
+    }
+    response
+        .json::<BaiduDownloadReply>()
+        .await
+        .map_err(|e| format!("百度网盘下载地址响应异常：{e}"))
 }
 
 impl asmr::Commands for AsmrEngine {
@@ -727,7 +855,19 @@ impl asmr::Commands for AsmrEngine {
         self.state.busy = true;
         self.state.error.clear();
         self.state.message = "正在获取百度网盘下载地址".into();
-        let resolve_request = self.request(
+        let fs_id = self
+            .state
+            .jobs
+            .iter()
+            .find(|job| job.job_id == job_id)
+            .map(|job| job.baidu_fs_id.clone())
+            .unwrap_or_default();
+        let credential = self
+            .baidu_credentials
+            .get(&job_id)
+            .filter(|credential| credential.expires_at > unix_now() + 60)
+            .cloned();
+        let pc_resolve_request = self.request(
             reqwest::Method::GET,
             &format!("/api/baidu/download/{job_id}"),
             None,
@@ -736,21 +876,28 @@ impl asmr::Commands for AsmrEngine {
         let waker = bern::wake::waker();
         enji_kit::runtime().spawn(async move {
             let answer = async {
-                let response = resolve_request.send().await.map_err(|e| e.to_string())?;
-                if !response.status().is_success() {
-                    let status = response.status();
-                    let text = response.text().await.unwrap_or_default();
-                    let detail = serde_json::from_str::<ApiErrorReply>(&text)
-                        .ok()
-                        .map(|reply| reply.error)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| text.chars().take(200).collect());
-                    return Err(format!("获取百度网盘下载地址失败：HTTP {status} {detail}"));
-                }
-                let info = response
-                    .json::<BaiduDownloadReply>()
-                    .await
-                    .map_err(|e| format!("百度网盘下载地址响应异常：{e}"))?;
+                let info = if let Some(credential) = credential.as_ref() {
+                    if fs_id.is_empty() {
+                        resolve_baidu_via_pc(pc_resolve_request)
+                            .await
+                            .map_err(|error| format!("获取百度网盘下载地址失败：{error}"))?
+                    } else {
+                        match fetch_baidu_download_info(&credential.token, &fs_id).await {
+                            Ok(info) => info,
+                            Err(direct_error) => resolve_baidu_via_pc(pc_resolve_request)
+                                .await
+                                .map_err(|fallback| {
+                                    format!(
+                                        "百度网盘直连失败：{direct_error}；电脑回退也失败：{fallback}"
+                                    )
+                                })?,
+                        }
+                    }
+                } else {
+                    resolve_baidu_via_pc(pc_resolve_request)
+                        .await
+                        .map_err(|error| format!("获取百度网盘下载地址失败：{error}"))?
+                };
                 let mut url =
                     reqwest::Url::parse(&info.url).map_err(|e| format!("百度网盘地址无效：{e}"))?;
                 if !info.access_token.is_empty()
@@ -999,7 +1146,10 @@ impl asmr::Engine for AsmrEngine {
                         self.apply_detail(work_id, title, catalog);
                     }
                 }
-                Answer::Jobs(jobs) => {
+                Answer::Jobs(jobs, credentials) => {
+                    for (job_id, credential) in credentials {
+                        self.baidu_credentials.insert(job_id, credential);
+                    }
                     let active = jobs_need_poll(&jobs);
                     self.state.jobs = jobs;
                     if active {

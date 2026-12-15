@@ -62,6 +62,8 @@ pub mod asmr {
         #[content]
         pub baidu_url: String,
         #[content]
+        pub baidu_fs_id: String,
+        #[content]
         pub error: String,
     }
 
