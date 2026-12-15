@@ -297,6 +297,12 @@ impl enji::Commands for EnjiEngine {
         }
         self.submit(Job::Play(source, index as usize))
     }
+    fn play_local_album(&mut self, id: i64) -> Result<(), CommandError> {
+        if id == 0 {
+            return Err(CommandError::new("invalid_album", "本地专辑不存在"));
+        }
+        self.submit(Job::PlayLocalAlbum(id))
+    }
     fn toggle(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Toggle)
     }

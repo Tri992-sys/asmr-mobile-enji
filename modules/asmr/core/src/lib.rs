@@ -2035,6 +2035,7 @@ fn import_downloaded_zip(transfer: &str, job_id: &str) -> Result<(usize, String)
     }
     normalize_lyric_sidecars(&staging)?;
     write_bilingual_lyrics(&staging);
+    apply_album_metadata(&staging)?;
     let mut imported_files = Vec::new();
     collect_files(&staging, &mut imported_files);
     let lyric_count = imported_files
@@ -2236,6 +2237,89 @@ fn normalize_lyric_sidecars(root: &Path) -> Result<(), String> {
             fs::rename(&old, &exact)
                 .map_err(|error| format!("规范化字幕文件名失败：{}：{error}", old.display()))?;
         }
+    }
+    Ok(())
+}
+
+/// Write the desktop translator's work and track titles into every audio
+/// file. The app consequently sees ordinary album/title tags even after it
+/// rescans the library; the original filenames remain untouched so each
+/// `name.ext` still finds its exact `name.lrc` sidecar.
+fn apply_album_metadata(root: &Path) -> Result<(), String> {
+    use lofty::{
+        config::WriteOptions,
+        picture::{MimeType, Picture, PictureType},
+        prelude::*,
+        tag::Tag,
+    };
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    let Some(manifest_path) = files
+        .iter()
+        .find(|path| path.file_name().is_some_and(|name| name == "_album.json"))
+    else {
+        return Ok(());
+    };
+    let manifest: Value = fs::read(manifest_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "专辑信息文件无法读取".to_string())?;
+    let album_title = manifest["album_title"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let album_artist = manifest["album_artist"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let base = manifest_path.parent().unwrap_or(root);
+    let cover = manifest["cover"]
+        .as_str()
+        .and_then(|relative| fs::read(base.join(relative)).ok());
+    for track in manifest["tracks"].as_array().into_iter().flatten() {
+        let Some(relative) = track["relative_path"].as_str() else {
+            continue;
+        };
+        let title = track["title"].as_str().unwrap_or("").trim();
+        let path = base.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if title.is_empty() {
+            return Err(format!("音轨缺少中文标题：{relative}"));
+        }
+        let mut file = lofty::read_from_path(&path)
+            .map_err(|error| format!("无法读取音频标签 {}：{error}", path.display()))?;
+        if file.primary_tag().is_none() {
+            let kind = file.primary_tag_type();
+            file.insert_tag(Tag::new(kind));
+        }
+        let tag = file
+            .primary_tag_mut()
+            .ok_or_else(|| "音频不支持标题标签".to_string())?;
+        tag.set_title(title.to_string());
+        if !album_title.is_empty() {
+            tag.set_album(album_title.clone());
+        }
+        if !album_artist.is_empty() {
+            tag.set_artist(album_artist.clone());
+        }
+        if tag.pictures().is_empty() {
+            if let Some(data) = cover.as_ref() {
+                let mime = if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+                    MimeType::Png
+                } else {
+                    MimeType::Jpeg
+                };
+                tag.push_picture(
+                    Picture::unchecked(data.clone())
+                        .pic_type(PictureType::CoverFront)
+                        .mime_type(mime)
+                        .build(),
+                );
+            }
+        }
+        tag.save_to_path(&path, WriteOptions::default())
+            .map_err(|error| format!("写入中文标题失败 {}：{error}", path.display()))?;
     }
     Ok(())
 }

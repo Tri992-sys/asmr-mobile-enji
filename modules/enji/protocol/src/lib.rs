@@ -582,6 +582,18 @@ pub mod enji {
         pub progress: f64,
     }
 
+    /// One imported work, presented as an album in the local library.
+    #[value]
+    pub struct LocalAlbum {
+        pub id: i64,
+        #[content]
+        pub name: String,
+        #[content]
+        pub artists: String,
+        pub cover: MediaSource,
+        pub track_count: i64,
+    }
+
     /// The list a song is played from.
     #[value]
     pub enum Source {
@@ -593,6 +605,8 @@ pub mod enji {
         Search,
         #[label(tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" })]
         Local,
+        #[label(tr! { "zh-Hans" => "本地专辑", "en" => "Local Album" })]
+        LocalAlbum,
         #[label(tr! { "zh-Hans" => "本地搜索结果", "en" => "Local Results" })]
         LocalResults,
         #[label(tr! { "zh-Hans" => "播放记录", "en" => "History" })]
@@ -762,6 +776,10 @@ pub mod enji {
         pub local_count: i64,
         pub local_hours: i64,
         pub local_minutes: i64,
+        #[keyed(id)]
+        pub local_albums: Vec<LocalAlbum>,
+        #[keyed(index)]
+        pub local_album_songs: Vec<Song>,
         #[keyed(key)]
         pub folders: Vec<Folder>,
         pub has_folders: bool,
@@ -1236,6 +1254,8 @@ pub mod enji {
         fn set_online_info(&mut self, on: bool) -> Result<(), CommandError>;
         /// Play the song at `index` of a list, then the rest of the list.
         fn play(&mut self, source: Source, index: i64) -> Result<(), CommandError>;
+        /// Play one imported work as an album.
+        fn play_local_album(&mut self, id: i64) -> Result<(), CommandError>;
         /// Pause, or play on.
         fn toggle(&mut self) -> Result<(), CommandError>;
         fn next_song(&mut self) -> Result<(), CommandError>;
@@ -1315,15 +1335,35 @@ pub mod enji {
         /// Turn an installed plugin on or off.
         fn set_plugin_enabled(&mut self, id: String, on: bool) -> Result<(), CommandError>;
         /// Set a declared preference, addressed by both plugin and setting id.
-        fn set_plugin_bool(&mut self, plugin: String, id: String, value: bool) -> Result<(), CommandError>;
+        fn set_plugin_bool(
+            &mut self,
+            plugin: String,
+            id: String,
+            value: bool,
+        ) -> Result<(), CommandError>;
         /// Map a slider position in 0..=1 into the plugin's declared numeric range.
-        fn set_plugin_number_position(&mut self, plugin: String, id: String, position: f64) -> Result<(), CommandError>;
-        fn set_plugin_choice(&mut self, plugin: String, id: String, value: String) -> Result<(), CommandError>;
+        fn set_plugin_number_position(
+            &mut self,
+            plugin: String,
+            id: String,
+            position: f64,
+        ) -> Result<(), CommandError>;
+        fn set_plugin_choice(
+            &mut self,
+            plugin: String,
+            id: String,
+            value: String,
+        ) -> Result<(), CommandError>;
         /// Open actions for the supplied song snapshot, even if playback or its list changes.
         fn open_plugin_actions(&mut self, song: Song, player: bool) -> Result<(), CommandError>;
         fn close_plugin_actions(&mut self, token: i64) -> Result<(), CommandError>;
         /// Run only an action for this chooser's token and context, on its captured song.
-        fn run_plugin_action(&mut self, plugin: String, id: String, token: i64) -> Result<(), CommandError>;
+        fn run_plugin_action(
+            &mut self,
+            plugin: String,
+            id: String,
+            token: i64,
+        ) -> Result<(), CommandError>;
         fn remove_plugin(&mut self, id: String) -> Result<(), CommandError>;
         /// Show what NetEase says of the account.
         fn open_account(&mut self) -> Result<(), CommandError>;
@@ -1350,9 +1390,16 @@ pub mod enji {
         fn set_hot_search(&mut self, on: bool) -> Result<(), CommandError>;
         fn set_desktop_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_desktop_lyrics_locked(&mut self, locked: bool) -> Result<(), CommandError>;
-        fn set_desktop_lyric_value(&mut self, field: DesktopLyricValue, value: f64) -> Result<(), CommandError>;
+        fn set_desktop_lyric_value(
+            &mut self,
+            field: DesktopLyricValue,
+            value: f64,
+        ) -> Result<(), CommandError>;
         fn set_desktop_lyric_color(&mut self, primary: bool, rgb: i64) -> Result<(), CommandError>;
-        fn set_desktop_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
+        fn set_desktop_lyric_effect(
+            &mut self,
+            effect: DesktopLyricEffect,
+        ) -> Result<(), CommandError>;
         fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError>;
         fn open_bern_homepage(&mut self) -> Result<(), CommandError>;
         /// Check GitHub releases for a newer version of Enji.
@@ -1397,7 +1444,10 @@ pub mod enji {
         /// Change the Mini window appearance override.
         fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError>;
         /// Change the Mini window lyric text effect.
-        fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
+        fn set_mini_window_lyric_effect(
+            &mut self,
+            effect: DesktopLyricEffect,
+        ) -> Result<(), CommandError>;
         /// Set the global interface font family (empty string follows system default).
         fn set_ui_font(&mut self, family: String) -> Result<(), CommandError>;
         /// Set the lyrics font family (empty string follows interface/system default).

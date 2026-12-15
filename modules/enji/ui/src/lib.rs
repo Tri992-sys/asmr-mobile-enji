@@ -683,6 +683,22 @@ pub fn local_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                             }
                         }
                     }
+                    if !app.local_albums.is_empty() {
+                        Column(gap: 10, padding_x: 8, padding_y: 8) {
+                            Text(content: tr! { "zh-Hans" => "专辑", "en" => "Albums" }, style: title3, bold: true)
+                            Flow(gap: 14) {
+                                ForEach(items: app.local_albums, key: id) |album| {
+                                    Column(gap: 6, width: if window.compact { 154 } else { 196 }) {
+                                        Button(id: play_local_album, label: album.name, variant: card) {
+                                            Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
+                                        } => app.play_local_album(album.id)
+                                        Text(content: album.name, style: headline, bold: true, lines: 2)
+                                        Text(content: tr! { "zh-Hans" => "{artist} · {count} 首", "en" => "{artist} · {count} songs"; artist: album.artists, count: album.track_count }, style: caption, emphasis: secondary, lines: 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if app.has_local {
                         Column(padding_x: 8, padding_y: 8) {
                             Flow(gap: 10) {
@@ -2629,7 +2645,11 @@ pub fn mini_player(app: enji::Client, #[session] draft: MainDraft) -> impl View 
 /// What plays on a phone: where it is, the way through the queue, and the
 /// switches between what shows in place of the cover.
 #[component]
-pub fn phone_controls(app: enji::Client, song: enji::Song, #[session] draft: MainDraft) -> impl View {
+pub fn phone_controls(
+    app: enji::Client,
+    song: enji::Song,
+    #[session] draft: MainDraft,
+) -> impl View {
     ui! {
         Column(gap: if window.compact { 32 } else { 6 }, padding_x: 28, padding_y: 8) {
             Column(gap: 6) {
@@ -2704,10 +2724,7 @@ pub fn phone_controls(app: enji::Client, song: enji::Song, #[session] draft: Mai
 /// The playing song on a phone on its side: the cover, or the lyrics,
 /// comments or details in its place, beside the song and its controls.
 #[component]
-pub fn side_now_playing(
-    app: enji::Client,
-    #[session] draft: MainDraft,
-) -> impl View {
+pub fn side_now_playing(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack(appearance: dark) {
             if let Some(song) = app.current {
@@ -2782,10 +2799,7 @@ pub fn side_now_playing(
 /// lyrics, comments or details under a small one; the controls below, the
 /// switches between them at the bottom.
 #[component]
-pub fn phone_now_playing(
-    app: enji::Client,
-    #[session] draft: MainDraft,
-) -> impl View {
+pub fn phone_now_playing(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack(appearance: dark) {
             if let Some(song) = app.current {
@@ -2919,10 +2933,7 @@ pub fn phone_now_playing(
 /// The playing song over the window: its cover lit under the pointer, the
 /// controls under it, and the lyrics beside it standing at the sung line.
 #[component]
-pub fn now_playing(
-    app: enji::Client,
-    #[session] draft: MainDraft,
-) -> impl View {
+pub fn now_playing(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack(appearance: dark, under_bars: true) {
             if let Some(song) = app.current {
@@ -3076,10 +3087,7 @@ pub fn now_playing(
 }
 
 #[component]
-pub fn lyric_display_button(
-    app: enji::Client,
-    #[session] draft: MainDraft,
-) -> impl View {
+pub fn lyric_display_button(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         PopoverButton(
             id: now_lyric_display,
@@ -3532,9 +3540,7 @@ pub fn tv_small_controls(app: enji::Client) -> impl View {
 /// on the other, for reading across the room. Android TV counts 960×540 dp
 /// (`window.short`) where Apple TV counts 1920×1080 pt.
 #[component]
-pub fn tv_now_playing(
-    app: enji::Client,
-) -> impl View {
+pub fn tv_now_playing(app: enji::Client) -> impl View {
     ui! {
         if let Some(song) = app.current {
             Row(gap: if window.short { 48 } else { 112 }, padding_x: if window.short { 32 } else { 120 }, padding_y: 12, align: center) {
@@ -3597,10 +3603,7 @@ pub fn tv_now_playing(
 /// artists, circular progress around play/pause, and compact actions for
 /// lyrics, queue and playback mode.
 #[component]
-pub fn watch_now_playing(
-    app: enji::Client,
-    #[session] draft: MainDraft,
-) -> impl View {
+pub fn watch_now_playing(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack(appearance: dark) {
             if let Some(song) = app.current {
@@ -4073,7 +4076,12 @@ pub fn player_plugin_button(app: enji::Client, song: enji::Song) -> impl View {
 /// A chooser is keyed to an opening, not just to a plugin or song id. Its
 /// buttons carry that token and the declaring plugin even across list edits.
 #[component]
-pub fn plugin_actions_dialog(app: enji::Client, song: enji::Song, player: bool, token: i64) -> impl View {
+pub fn plugin_actions_dialog(
+    app: enji::Client,
+    song: enji::Song,
+    player: bool,
+    token: i64,
+) -> impl View {
     ui! {
         Modal(width: if window.watch { 220 } else if window.tv { 720 } else { 420 }) {
             Column(gap: if window.watch { 6 } else { 12 }, padding: if window.watch { 8 } else { 20 }) {
@@ -4107,7 +4115,12 @@ pub fn plugin_actions_dialog(app: enji::Client, song: enji::Song, player: bool, 
 }
 
 #[component]
-pub fn plugin_action_row(app: enji::Client, plugin: enji::Plugin, item: enji::PluginAction, token: i64) -> impl View {
+pub fn plugin_action_row(
+    app: enji::Client,
+    plugin: enji::Plugin,
+    item: enji::PluginAction,
+    token: i64,
+) -> impl View {
     ui! {
         Button(id: run_plugin_action, label: tr! { "zh-Hans" => "{name}：{action}（{id}）", "en" => "{name}: {action} ({id})"; name: plugin.name, action: item.label, id: plugin.id }, variant: row) {
             Row(padding_x: 8, padding_y: 6) {

@@ -90,6 +90,7 @@ dependencies = [
  "enji-kit",
  "enji-protocol",
  "futures-util",
+ "lofty",
  "reqwest",
  "serde",
  "serde_json",

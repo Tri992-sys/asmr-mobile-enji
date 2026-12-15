@@ -1630,7 +1630,13 @@ pub fn song(track: &Track, index: usize) -> Song {
         seconds: track.seconds,
         duration: convert::clock(track.seconds),
         unavailable: false,
-        album_id: track.netease_album,
+        album_id: if track.netease_album != 0 {
+            track.netease_album
+        } else if track.album.is_empty() {
+            0
+        } else {
+            id(&format!("{}\0{}", track.album, track.artists))
+        },
         artist_id: track.netease_artist,
         file: track.url.clone(),
         downloaded: crate::downloads::holds(&track.url),

@@ -33,7 +33,7 @@ use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
     Appearance, CloseAction, CustomFont, DesktopLyricEffect, Detail, Download, Folder, ListenYear,
-    Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal, MiniQueueRow,
+    LocalAlbum, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal, MiniQueueRow,
     MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile, Quality, Song,
     SongOrder, Source, State, TogetherUser, TopRange, User,
 };
@@ -65,6 +65,7 @@ pub enum Job {
     Close,
     LocateCurrentInPlaylist,
     Play(Source, usize),
+    PlayLocalAlbum(i64),
     Toggle,
     Next,
     Previous,
@@ -388,6 +389,8 @@ fn state_from_settings(saved: &Value) -> State {
         local_count: 0,
         local_hours: 0,
         local_minutes: 0,
+        local_albums: Vec::new(),
+        local_album_songs: Vec::new(),
         folders: Vec::new(),
         has_folders: false,
         scanning: false,
@@ -1856,6 +1859,18 @@ impl Worker {
                     }
                 }
             }
+            Job::PlayLocalAlbum(id) => {
+                let songs: Vec<Song> = self.shared.read(|state| {
+                    state.local.iter().filter(|song| song.album_id == id && !song.album.is_empty()).cloned().collect()
+                });
+                if !songs.is_empty() {
+                    self.failures = 0;
+                    self.shared.update(|state| state.local_album_songs = songs.clone());
+                    self.queue_list = 0;
+                    self.set_queue(songs, 0);
+                    self.start(0);
+                }
+            }
             Job::PlayQueued(index) => {
                 if index < self.queue.len() {
                     self.failures = 0;
@@ -3306,6 +3321,7 @@ impl Worker {
                 Source::Playlist => &s.opened_songs,
                 Source::Search => &self.results,
                 Source::Local => &s.local,
+                Source::LocalAlbum => &s.local_album_songs,
                 Source::LocalResults => &self.local_results,
                 Source::History => return select(&mut s.history.iter().map(|played| &played.song)),
                 Source::Album => &s.album_songs,
@@ -4188,6 +4204,15 @@ impl Worker {
     /// The library as the interface shows it: the newest songs first.
     fn publish_library(&mut self) {
         let songs = local::library_songs(&self.library.tracks);
+        let mut local_albums: Vec<LocalAlbum> = Vec::new();
+        for song in &songs {
+            if song.album_id == 0 || song.album.is_empty() { continue; }
+            if let Some(album) = local_albums.iter_mut().find(|album| album.id == song.album_id) {
+                album.track_count += 1;
+            } else {
+                local_albums.push(LocalAlbum { id: song.album_id, name: song.album.clone(), artists: song.artists.clone(), cover: song.artwork.clone(), track_count: 1 });
+            }
+        }
         enji_kit::copies::set_copies(&songs);
         self.redress();
         let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
@@ -4212,6 +4237,7 @@ impl Worker {
             let mut songs = songs;
             arrange(&mut songs, &s.order, s.order_reversed);
             s.local = songs;
+            s.local_albums = local_albums;
             s.has_folders = !folders.is_empty();
             s.folders = folders;
         });
