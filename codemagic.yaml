@@ -1,7 +1,7 @@
 workflows:
   ios-unsigned:
     name: ASMR Remote - unsigned iOS IPA
-    max_build_duration: 60
+    max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
       xcode: latest
@@ -9,6 +9,7 @@ workflows:
       cache_paths:
         - $HOME/.cargo/registry
         - $HOME/.cargo/git
+        - $HOME/.cargo/bin/bern
     scripts:
       - name: Install Rust 1.99
         script: |
@@ -23,6 +24,10 @@ workflows:
       - name: Install pinned Bern CLI
         script: |
           source "$HOME/.cargo/env"
+          if [ -x "$HOME/.cargo/bin/bern" ]; then
+            echo "Using cached Bern CLI"
+            exit 0
+          fi
           rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
           test -n "$rev"
           cargo install --locked --force --git https://github.com/AimesSoft/Bern.git \
