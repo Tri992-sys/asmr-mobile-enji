@@ -18,15 +18,50 @@ pub fn asmr_albums_page(asmr: asmr::Client) -> impl View {
     ui! {
         ScrollView(restore_key: "asmr:albums") {
             Column(gap: 16, padding_x: if window.compact { 16 } else { 32 }, padding_y: 18) {
-                Text(content: tr! { "zh-Hans" => "音声专辑", "en" => "Voice Albums" }, style: large_title)
-                Flow(gap: 16) {
-                    ForEach(items: asmr.local_albums, key: id) |album| {
-                        Column(gap: 6, width: if window.compact { 166 } else { 204 }) {
-                            Button(id: asmr_album_card, label: album.name, variant: card) {
-                                Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
-                            } => asmr.play_album(album.id)
-                            Text(content: album.name, style: headline, bold: true, lines: 2)
-                            Text(content: tr! { "zh-Hans" => "{artist} · {count} 首", "en" => "{artist} · {count} songs"; artist: album.artists, count: album.track_count }, style: caption, emphasis: secondary, lines: 1)
+                if asmr.local_album_open {
+                    IconButton(id: asmr_album_back, icon: "chevron.left", height: 40, font_size: 20, variant: round, label: tr! { "zh-Hans" => "返回音声专辑", "en" => "Back to Albums" }) => asmr.close_local_album()
+                    Row(gap: 18, align: center) {
+                        if asmr.local_album_has_cover {
+                            Image(source: asmr.local_album_cover, width: 180, height: 180, aspect: 1, fit: cover, corner: 14, label: asmr.local_album_title)
+                        } else {
+                            Stack(width: 180, height: 180) {
+                                Label(title: tr! { "zh-Hans" => "暂无封面", "en" => "No Cover" }, icon: "music.note", display: icon, font_size: 42)
+                            }
+                        }
+                        Column(gap: 7) {
+                            Text(content: asmr.local_album_title, style: title2, bold: true, lines: 3)
+                            Text(content: asmr.local_album_artists, style: headline, emphasis: secondary, lines: 2)
+                            Text(content: tr! { "zh-Hans" => "{count} 首 · 音声作品", "en" => "{count} tracks · Voice work"; count: asmr.local_album_track_count }, style: caption, emphasis: secondary)
+                            Button(id: asmr_album_play_all, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, icon: "play.fill", prominence: prominent, shape: capsule, height: 38) => asmr.play_album(asmr.local_album_id)
+                        }
+                    }
+                    Column(gap: 2) {
+                        ForEach(items: asmr.local_album_tracks, key: index) |track| {
+                            Button(id: asmr_album_track, label: track.name, variant: row, width: fill) {
+                                Row(gap: 10, padding_y: 8, align: center) {
+                                    Text(content: tr! { "zh-Hans" => "{number}", "en" => "{number}"; number: track.id }, style: caption, emphasis: secondary)
+                                    Text(content: track.name, style: callout, lines: 2)
+                                }
+                            } => asmr.play_album_track(asmr.local_album_id, track.index)
+                        }
+                    }
+                } else {
+                    Text(content: tr! { "zh-Hans" => "音声专辑", "en" => "Voice Albums" }, style: large_title)
+                    Flow(gap: 16) {
+                        ForEach(items: asmr.local_albums, key: id) |album| {
+                            Column(gap: 6, width: if window.compact { 166 } else { 204 }) {
+                                Button(id: asmr_album_card, label: album.name, variant: card) {
+                                    if album.has_cover {
+                                        Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
+                                    } else {
+                                        Stack(width: 166, height: 166) {
+                                            Label(title: tr! { "zh-Hans" => "暂无封面", "en" => "No Cover" }, icon: "music.note", display: icon, font_size: 40)
+                                        }
+                                    }
+                                } => asmr.open_local_album(album.id)
+                                Text(content: album.name, style: headline, bold: true, lines: 2)
+                                Text(content: tr! { "zh-Hans" => "{artist} · {count} 首", "en" => "{artist} · {count} songs"; artist: album.artists, count: album.track_count }, style: caption, emphasis: secondary, lines: 1)
+                            }
                         }
                     }
                 }

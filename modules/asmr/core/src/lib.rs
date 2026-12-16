@@ -2,7 +2,7 @@
 //! a small phone-side state for search, file selection and job progress.
 
 use asmr_protocol::asmr::Commands as _;
-use asmr_protocol::asmr::{self, Job, LocalAlbum, LocalAudio, State, Track, Work};
+use asmr_protocol::asmr::{self, Job, LocalAlbum, LocalAlbumTrack, LocalAudio, State, Track, Work};
 use bern::CommandError;
 use bern::media::MediaSource;
 use enji_protocol::enji;
@@ -242,6 +242,14 @@ impl Default for AsmrEngine {
                 jobs: Vec::new(),
                 local: Vec::new(),
                 local_albums: Vec::new(),
+                local_album_open: false,
+                local_album_id: 0,
+                local_album_title: String::new(),
+                local_album_artists: String::new(),
+                local_album_has_cover: false,
+                local_album_cover: MediaSource::new(""),
+                local_album_track_count: 0,
+                local_album_tracks: Vec::new(),
             },
             inbox: Arc::default(),
             server,
@@ -467,7 +475,6 @@ impl AsmrEngine {
             return false;
         };
         let mut local = Vec::new();
-        let mut albums: Vec<LocalAlbum> = Vec::new();
         for (index, song) in core.local.iter().enumerate() {
             let imported = song.file.contains("/Documents/ASMR/")
                 || song.file.contains("ASMRImports");
@@ -482,20 +489,11 @@ impl AsmrEngine {
                 file: song.file.clone(),
                 cover: song.cover.clone(),
             });
-            if song.album_id != 0 && !song.album.is_empty() {
-                if let Some(album) = albums.iter_mut().find(|album| album.id == song.album_id) {
-                    album.track_count += 1;
-                } else {
-                    albums.push(LocalAlbum {
-                        id: song.album_id,
-                        name: song.album.clone(),
-                        artists: song.artists.clone(),
-                        cover: song.cover.clone(),
-                        track_count: 1,
-                    });
-                }
-            }
         }
+        let albums: Vec<LocalAlbum> = scan_imported_albums()
+            .into_iter()
+            .map(|album| album.summary)
+            .collect();
         let changed = local.len() != self.state.local.len()
             || local
                 .iter()
@@ -1129,10 +1127,43 @@ impl asmr::Commands for AsmrEngine {
     }
 
     fn play_album(&mut self, id: i64) -> Result<(), CommandError> {
-        if !self.state.local_albums.iter().any(|album| album.id == id) {
-            return Err(CommandError::new("album_missing", "这张音声专辑已经不在音乐库中"));
+        self.play_album_track(id, 0)
+    }
+
+    fn open_local_album(&mut self, id: i64) -> Result<(), CommandError> {
+        let albums = scan_imported_albums();
+        let Some(album) = albums.into_iter().find(|album| album.summary.id == id) else {
+            return Err(CommandError::new("album_missing", "这张音声专辑已经不在手机中"));
+        };
+        self.state.local_album_open = true;
+        self.state.local_album_id = id;
+        self.state.local_album_title = album.summary.name;
+        self.state.local_album_artists = album.summary.artists;
+        self.state.local_album_has_cover = album.summary.has_cover;
+        self.state.local_album_cover = album.summary.cover;
+        self.state.local_album_track_count = album.summary.track_count;
+        self.state.local_album_tracks = album.tracks;
+        Ok(())
+    }
+
+    fn close_local_album(&mut self) -> Result<(), CommandError> {
+        self.state.local_album_open = false;
+        self.state.local_album_tracks.clear();
+        Ok(())
+    }
+
+    fn play_album_track(&mut self, id: i64, index: i64) -> Result<(), CommandError> {
+        if index < 0 {
+            return Err(CommandError::new("invalid_index", "音轨序号无效"));
         }
-        enji::calls::play_local_album(id);
+        let Some(album) = scan_imported_albums().into_iter().find(|album| album.summary.id == id) else {
+            return Err(CommandError::new("album_missing", "这张音声专辑已经不在手机中"));
+        };
+        let files: Vec<String> = album.tracks.into_iter().map(|track| track.file).collect();
+        if index as usize >= files.len() {
+            return Err(CommandError::new("invalid_index", "音轨序号无效"));
+        }
+        enji::calls::play_local_files(files, index);
         Ok(())
     }
 
@@ -1254,6 +1285,135 @@ fn asmr_import_root() -> PathBuf {
     {
         enji_kit::store::dir().join("ASMRImports")
     }
+}
+
+struct ScannedAlbum {
+    summary: LocalAlbum,
+    tracks: Vec<LocalAlbumTrack>,
+}
+
+fn local_album_id(folder: &str) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in folder.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    -((hash & 0x7fff_ffff_ffff_ffff).max(1) as i64)
+}
+
+fn audio_tags(path: &Path) -> (String, String, String) {
+    use lofty::prelude::*;
+    let Ok(file) = lofty::read_from_path(path) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
+        return (String::new(), String::new(), String::new());
+    };
+    (
+        tag.title().map(|value| value.trim().to_string()).unwrap_or_default(),
+        tag.album().map(|value| value.trim().to_string()).unwrap_or_default(),
+        tag.artist().map(|value| value.trim().to_string()).unwrap_or_default(),
+    )
+}
+
+/// One committed import directory is one album. Tag-based grouping can merge
+/// separate works or omit packages without translated tags; the directory's
+/// import marker is the durable identity instead.
+fn scan_imported_albums() -> Vec<ScannedAlbum> {
+    let root = asmr_import_root();
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut albums = Vec::new();
+    for entry in entries.flatten() {
+        let directory = entry.path();
+        if !directory.is_dir() || !directory.join(".asmr-import.json").is_file() {
+            continue;
+        }
+        let Some(folder) = directory.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let manifest: Value = fs::read(directory.join("_album.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let mut files = Vec::new();
+        collect_files(&directory, &mut files);
+        files.retain(|path| is_audio(path));
+        files.sort();
+        if files.is_empty() {
+            continue;
+        }
+        let tag_rows: Vec<_> = files.iter().map(|path| audio_tags(path)).collect();
+        let manifest_title = manifest["album_title"].as_str().unwrap_or("").trim();
+        let title = if manifest_title.is_empty() {
+            tag_rows
+                .iter()
+                .find_map(|(_, album, _)| (!album.is_empty()).then(|| album.clone()))
+                .unwrap_or_else(|| folder.to_string())
+        } else {
+            manifest_title.to_string()
+        };
+        let manifest_artist = manifest["album_artist"].as_str().unwrap_or("").trim();
+        let artists = if manifest_artist.is_empty() {
+            tag_rows
+                .iter()
+                .find_map(|(_, _, artist)| (!artist.is_empty()).then(|| artist.clone()))
+                .unwrap_or_default()
+        } else {
+            manifest_artist.to_string()
+        };
+        let cover_relative = manifest["cover"].as_str().unwrap_or("cover.png");
+        let mut cover = directory.join(cover_relative);
+        if !cover.is_file() {
+            cover = directory.join("cover.png");
+        }
+        let cover = cover.is_file().then(|| bern::resources::file_url(&cover));
+        let mut translated = HashMap::new();
+        for track in manifest["tracks"].as_array().into_iter().flatten() {
+            if let (Some(path), Some(name)) = (
+                track["relative_path"].as_str(),
+                track["title"].as_str().map(str::trim).filter(|name| !name.is_empty()),
+            ) {
+                translated.insert(path.replace('\\', "/"), name.to_string());
+            }
+        }
+        let id = local_album_id(folder);
+        let mut tracks = Vec::new();
+        for (index, (path, (tag_title, _, _))) in files.iter().zip(tag_rows.iter()).enumerate() {
+            let relative = path
+                .strip_prefix(&directory)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let name = translated.get(&relative).cloned().unwrap_or_else(|| {
+                if tag_title.is_empty() {
+                    path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("未命名音轨").to_string()
+                } else {
+                    tag_title.clone()
+                }
+            });
+            tracks.push(LocalAlbumTrack {
+                id: index as i64 + 1,
+                index: index as i64,
+                name,
+                file: bern::resources::file_url(path),
+            });
+        }
+        albums.push(ScannedAlbum {
+            summary: LocalAlbum {
+                id,
+                name: title,
+                artists,
+                cover: MediaSource::new(cover.clone().unwrap_or_default()),
+                has_cover: cover.is_some(),
+                track_count: tracks.len() as i64,
+            },
+            tracks,
+        });
+    }
+    albums.sort_by(|left, right| right.summary.id.cmp(&left.summary.id));
+    albums
 }
 
 fn safe_import_name(value: &str) -> String {

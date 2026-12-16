@@ -303,6 +303,12 @@ impl enji::Commands for EnjiEngine {
         }
         self.submit(Job::PlayLocalAlbum(id))
     }
+    fn play_local_files(&mut self, files: Vec<String>, index: i64) -> Result<(), CommandError> {
+        if index < 0 {
+            return Err(CommandError::new("invalid_index", "the index starts at 0"));
+        }
+        self.submit(Job::PlayLocalFiles(files, index as usize))
+    }
     fn toggle(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Toggle)
     }

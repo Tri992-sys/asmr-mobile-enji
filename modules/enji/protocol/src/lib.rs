@@ -1256,6 +1256,8 @@ pub mod enji {
         fn play(&mut self, source: Source, index: i64) -> Result<(), CommandError>;
         /// Play one imported work as an album.
         fn play_local_album(&mut self, id: i64) -> Result<(), CommandError>;
+        /// Play an explicit ordered list of local files, starting at `index`.
+        fn play_local_files(&mut self, files: Vec<String>, index: i64) -> Result<(), CommandError>;
         /// Pause, or play on.
         fn toggle(&mut self) -> Result<(), CommandError>;
         fn next_song(&mut self) -> Result<(), CommandError>;

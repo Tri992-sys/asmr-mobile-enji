@@ -89,7 +89,18 @@ pub mod asmr {
         #[content]
         pub artists: String,
         pub cover: MediaSource,
+        pub has_cover: bool,
         pub track_count: i64,
+    }
+
+    #[value]
+    pub struct LocalAlbumTrack {
+        pub id: i64,
+        pub index: i64,
+        #[content]
+        pub name: String,
+        #[content]
+        pub file: String,
     }
 
     #[state]
@@ -123,6 +134,17 @@ pub mod asmr {
         pub local: Vec<LocalAudio>,
         #[keyed(id)]
         pub local_albums: Vec<LocalAlbum>,
+        pub local_album_open: bool,
+        pub local_album_id: i64,
+        #[content]
+        pub local_album_title: String,
+        #[content]
+        pub local_album_artists: String,
+        pub local_album_has_cover: bool,
+        pub local_album_cover: MediaSource,
+        pub local_album_track_count: i64,
+        #[keyed(index)]
+        pub local_album_tracks: Vec<LocalAlbumTrack>,
     }
 
     #[commands]
@@ -160,6 +182,9 @@ pub mod asmr {
         fn play_local(&mut self, file: String) -> Result<(), CommandError>;
         /// Play every imported track of one sound-work album.
         fn play_album(&mut self, id: i64) -> Result<(), CommandError>;
+        fn open_local_album(&mut self, id: i64) -> Result<(), CommandError>;
+        fn close_local_album(&mut self) -> Result<(), CommandError>;
+        fn play_album_track(&mut self, id: i64, index: i64) -> Result<(), CommandError>;
         /// Open a Baidu Netdisk URL in the system browser/app.
         fn open_url(&mut self, url: String) -> Result<(), CommandError>;
     }

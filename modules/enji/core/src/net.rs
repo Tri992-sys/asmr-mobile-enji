@@ -66,6 +66,7 @@ pub enum Job {
     LocateCurrentInPlaylist,
     Play(Source, usize),
     PlayLocalAlbum(i64),
+    PlayLocalFiles(Vec<String>, usize),
     Toggle,
     Next,
     Previous,
@@ -1869,6 +1870,17 @@ impl Worker {
                     self.queue_list = 0;
                     self.set_queue(songs, 0);
                     self.start(0);
+                }
+            }
+            Job::PlayLocalFiles(files, index) => {
+                let mut queue = self.shared.read(|state| state.local.clone());
+                queue.retain(|song| files.iter().any(|file| file == &song.file));
+                queue.sort_by_key(|song| files.iter().position(|file| file == &song.file).unwrap_or(usize::MAX));
+                if index < queue.len() {
+                    self.failures = 0;
+                    self.queue_list = 0;
+                    self.set_queue(queue, index);
+                    self.start(index);
                 }
             }
             Job::PlayQueued(index) => {
