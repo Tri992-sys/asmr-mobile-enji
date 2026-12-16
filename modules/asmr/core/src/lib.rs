@@ -363,6 +363,44 @@ fn visible_tracks(catalog: &[CatalogNode], expanded: &HashSet<String>) -> Vec<Tr
 }
 
 impl AsmrEngine {
+    fn remember_album_covers(&self, works: &[Work]) {
+        let mut saved = store::read("asmr_album_covers.json");
+        if !saved.is_object() {
+            saved = json!({});
+        }
+        let mut jobs = Vec::new();
+        for work in works {
+            if work.work_id.is_empty() || work.cover.url.is_empty() {
+                continue;
+            }
+            saved[&work.work_id] = json!(work.cover.url);
+            jobs.push((work.work_id.clone(), work.cover.url.clone()));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        store::write("asmr_album_covers.json", &saved);
+        let token = self.token.clone();
+        enji_kit::runtime().spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            for (work_id, url) in jobs {
+                if cached_album_cover(&work_id).is_some() {
+                    continue;
+                }
+                if let Ok(response) = client.get(url).bearer_auth(&token).send().await {
+                    if response.status().is_success() {
+                        if let Ok(bytes) = response.bytes().await {
+                            let _ = save_cached_album_cover(&work_id, &bytes);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn spawn(&self, future: impl std::future::Future<Output = Answer> + Send + 'static) {
         let (inbox, waker) = (self.inbox.clone(), bern::wake::waker());
         enji_kit::runtime().spawn(async move {
@@ -1211,6 +1249,7 @@ impl asmr::Engine for AsmrEngine {
                 }
                 Answer::Search(works, query) => {
                     self.state.busy = false;
+                    self.remember_album_covers(&works);
                     self.state.works = works;
                     self.state.searched = query;
                     self.state.message = format!("找到 {} 个作品", self.state.works.len());
@@ -1292,6 +1331,72 @@ struct ScannedAlbum {
     tracks: Vec<LocalAlbumTrack>,
 }
 
+fn album_cover_cache_dir() -> PathBuf {
+    store::dir().join("album-covers")
+}
+
+fn safe_work_id(work_id: &str) -> String {
+    work_id
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .map(|character| character.to_ascii_uppercase())
+        .collect()
+}
+
+fn cached_album_cover(work_id: &str) -> Option<PathBuf> {
+    let key = safe_work_id(work_id);
+    if key.is_empty() {
+        return None;
+    }
+    fs::read_dir(album_cover_cache_dir()).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        let stem = path.file_stem().and_then(|stem| stem.to_str())?;
+        (stem == key && path.is_file()).then_some(path)
+    })
+}
+
+fn save_cached_album_cover(work_id: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let key = safe_work_id(work_id);
+    if key.is_empty() || bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+        return Err("封面编号或图片大小无效".into());
+    }
+    let extension = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        "jpg"
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return Err("服务器返回的不是封面图片".into());
+    };
+    let directory = album_cover_cache_dir();
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let destination = directory.join(format!("{key}.{extension}"));
+    let temporary = directory.join(format!("{key}.part"));
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    if destination.exists() {
+        let _ = fs::remove_file(&destination);
+    }
+    fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
+    Ok(destination)
+}
+
+fn attach_cached_cover(root: &Path) -> Result<(), String> {
+    let manifest: Value = fs::read(root.join("_album.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let Some(cover) = manifest["work_id"].as_str().and_then(cached_album_cover) else {
+        return Ok(());
+    };
+    let extension = cover.extension().and_then(|extension| extension.to_str()).unwrap_or("png");
+    let target = root.join(format!("cover.{extension}"));
+    if !target.exists() {
+        fs::copy(&cover, &target).map_err(|error| format!("缓存专辑封面失败：{error}"))?;
+    }
+    Ok(())
+}
+
 fn local_album_id(folder: &str) -> i64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in folder.as_bytes() {
@@ -1367,6 +1472,21 @@ fn scan_imported_albums() -> Vec<ScannedAlbum> {
         let mut cover = directory.join(cover_relative);
         if !cover.is_file() {
             cover = directory.join("cover.png");
+        }
+        let work_id = manifest["work_id"].as_str().map(str::to_string).or_else(|| {
+                fs::read(directory.join("_media.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|media| media["work_id"].as_str().map(str::to_string))
+            });
+        if !cover.is_file() {
+            if let Some(cached) = work_id.as_deref().and_then(cached_album_cover) {
+                let extension = cached.extension().and_then(|value| value.to_str()).unwrap_or("png");
+                let target = directory.join(format!("cover.{extension}"));
+                if fs::copy(&cached, &target).is_ok() {
+                    cover = target;
+                }
+            }
         }
         let cover = cover.is_file().then(|| bern::resources::file_url(&cover));
         let mut translated = HashMap::new();
@@ -1495,6 +1615,7 @@ fn import_direct_download(
     normalize_lyric_sidecars(&staging)?;
     write_bilingual_lyrics(&staging);
     apply_album_metadata(&staging)?;
+    attach_cached_cover(&staging)?;
     let mut imported_files = Vec::new();
     collect_files(&staging, &mut imported_files);
     let lyric_count = imported_files
