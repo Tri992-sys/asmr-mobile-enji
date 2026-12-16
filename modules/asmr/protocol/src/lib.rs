@@ -82,7 +82,7 @@ pub mod asmr {
     }
 
     #[value]
-    pub struct LocalAlbum {
+    pub struct VoiceAlbum {
         pub id: i64,
         #[content]
         pub name: String,
@@ -94,7 +94,7 @@ pub mod asmr {
     }
 
     #[value]
-    pub struct LocalAlbumTrack {
+    pub struct VoiceAlbumTrack {
         pub id: i64,
         pub index: i64,
         #[content]
@@ -133,7 +133,7 @@ pub mod asmr {
         #[keyed(id)]
         pub local: Vec<LocalAudio>,
         #[keyed(id)]
-        pub local_albums: Vec<LocalAlbum>,
+        pub local_albums: Vec<VoiceAlbum>,
         pub local_album_open: bool,
         pub local_album_id: i64,
         #[content]
@@ -144,7 +144,7 @@ pub mod asmr {
         pub local_album_cover: MediaSource,
         pub local_album_track_count: i64,
         #[keyed(index)]
-        pub local_album_tracks: Vec<LocalAlbumTrack>,
+        pub local_album_tracks: Vec<VoiceAlbumTrack>,
     }
 
     #[commands]

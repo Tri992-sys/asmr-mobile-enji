@@ -2,7 +2,7 @@
 //! a small phone-side state for search, file selection and job progress.
 
 use asmr_protocol::asmr::Commands as _;
-use asmr_protocol::asmr::{self, Job, LocalAlbum, LocalAlbumTrack, LocalAudio, State, Track, Work};
+use asmr_protocol::asmr::{self, Job, LocalAudio, State, Track, VoiceAlbum, VoiceAlbumTrack, Work};
 use bern::CommandError;
 use bern::media::MediaSource;
 use enji_protocol::enji;
@@ -528,7 +528,7 @@ impl AsmrEngine {
                 cover: song.cover.clone(),
             });
         }
-        let albums: Vec<LocalAlbum> = scan_imported_albums()
+        let albums: Vec<VoiceAlbum> = scan_imported_albums()
             .into_iter()
             .map(|album| album.summary)
             .collect();
@@ -1327,8 +1327,8 @@ fn asmr_import_root() -> PathBuf {
 }
 
 struct ScannedAlbum {
-    summary: LocalAlbum,
-    tracks: Vec<LocalAlbumTrack>,
+    summary: VoiceAlbum,
+    tracks: Vec<VoiceAlbumTrack>,
 }
 
 fn album_cover_cache_dir() -> PathBuf {
@@ -1513,7 +1513,7 @@ fn scan_imported_albums() -> Vec<ScannedAlbum> {
                     tag_title.clone()
                 }
             });
-            tracks.push(LocalAlbumTrack {
+            tracks.push(VoiceAlbumTrack {
                 id: index as i64 + 1,
                 index: index as i64,
                 name,
@@ -1521,7 +1521,7 @@ fn scan_imported_albums() -> Vec<ScannedAlbum> {
             });
         }
         albums.push(ScannedAlbum {
-            summary: LocalAlbum {
+            summary: VoiceAlbum {
                 id,
                 name: title,
                 artists,
